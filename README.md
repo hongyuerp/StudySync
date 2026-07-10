@@ -1,59 +1,37 @@
-# StudySync — C270 Phase 1 Prototype
+# StudySync — Study Group Tracker
 
-Study group & session tracker built for the C270 DevOps Essentials midterm assessment.
-
-## Problem
-
-RP students struggle to organise study groups effectively. They rely on scattered messaging apps with no central platform, no way to find study partners, no session tracking, and no progress visibility.
-
-## Solution
-
-StudySync gives students a single web app to form study groups, schedule sessions, track attendance, and see their study habits over time.
-
-## How to run
-
-No installation needed.
-
-1. Download `StudySync.html`
-2. Double-click to open in your browser
-3. Register an account and start using the app
-
-Data is stored locally in your browser (localStorage).
+A lightweight study group and attendance tracker. Runs entirely in the browser — no backend required, no build step, no dependencies to install.
 
 ## Features
 
-| Feature              | Owner    | What it does                                     |
-|----------------------|----------|--------------------------------------------------|
-| Auth & Profiles      | Member 1 | Register, login, edit profile and bio            |
-| Group Management     | Member 2 | Create, browse, join, leave study groups         |
-| Session Scheduling   | Member 3 | Schedule sessions with date, time, location      |
-| Attendance Tracking  | Member 4 | Mark presence, view who attended, see history    |
-| Progress Dashboard   | Member 5 | Stats, weekly activity chart, streak tracking    |
+- Sign up / sign in (demo-only auth, stored in `localStorage`)
+- Create and join study groups
+- Schedule study sessions
+- Attendance tracking, restricted to the group leader
+- Dashboard with stats and a weekly activity chart (via Chart.js)
 
-## Tech Stack — Phase 1
+## Running it
 
-- **Frontend:** HTML, CSS, vanilla JavaScript
-- **Storage:** Browser localStorage
-- **Charts:** Chart.js (CDN)
+Just open `index.html` in a browser, or serve the folder with any static file server:
 
-## Tech Stack — Phase 2 (planned)
+```bash
+python3 -m http.server 8000
+# then visit http://localhost:8000
+```
 
-- Refactor to React + Node.js/Express + SQLite
-- Dockerise the application
-- GitHub Actions CI/CD pipeline
-- Ansible automation scripts
-- Cloud deployment
+It also works out of the box with **GitHub Pages** — enable Pages on this repo (Settings → Pages → deploy from the branch root) and it'll be live at `https://<username>.github.io/<repo>/`.
 
-## Team
+## Project structure
 
-- Member 1 — Auth & Profiles
-- Member 2 — Group Management
-- Member 3 — Session Scheduling
-- Member 4 — Attendance Tracking
-- Member 5 — Progress Dashboard
+```
+.
+├── index.html   # markup
+├── style.css    # styling
+└── script.js    # app logic (state, rendering, routing)
+```
 
-## Branching strategy
+## Known limitations
 
-- `main` — stable, demo-ready code only
-- `feature/*` — one branch per member per feature
-- All changes merged via Pull Request with at least one review
+- **Client-side only, no server.** All data lives in the browser's `localStorage`. There's no real authentication or authorization — a user with browser DevTools access could bypass UI-level restrictions (e.g. the leader-only attendance controls) by calling functions or editing `localStorage` directly. Don't rely on this for anything where attendance/records need to be tamper-proof.
+- Passwords are stored with a trivial base64 "hash," not a real one — fine for a demo, not for production.
+- Data is per-browser/per-device; it doesn't sync across devices since there's no backend.
