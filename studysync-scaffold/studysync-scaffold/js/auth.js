@@ -141,6 +141,11 @@ const Auth = (function () {
       day: 'numeric', month: 'long', year: 'numeric'
     });
 
+    // Level + badges (Member 5's Dashboard exposes these)
+    const level = Dashboard.computeLevel(u.id);
+    const badges = Dashboard.computeBadges(u.id);
+    const earnedBadges = badges.filter(b => b.earned);
+
     container.innerHTML = `
       <div class="page">
         <div class="page-header"><h3>Profile</h3></div>
@@ -148,8 +153,13 @@ const Auth = (function () {
         <div class="card" style="max-width:600px;">
           <div style="display:flex;align-items:center;gap:16px;margin-bottom:22px;">
             <div class="profile-avatar">${_initials(u.name)}</div>
-            <div>
-              <h2 style="font-size:20px;">${_escape(u.name)}</h2>
+            <div style="flex:1;">
+              <h2 style="font-size:20px;">
+                ${_escape(u.name)}
+                <span style="background:${level.color};color:#fff;padding:3px 10px;border-radius:20px;font-size:11px;font-weight:700;margin-left:8px;vertical-align:middle;">
+                  LVL ${level.level} · ${_escape(level.name)}
+                </span>
+              </h2>
               <p style="font-size:13px;color:var(--muted);">${_escape(u.email)}</p>
               <p style="font-size:12px;color:var(--muted);margin-top:2px;">Joined ${joined}</p>
             </div>
@@ -179,7 +189,60 @@ const Auth = (function () {
                 ${u.bio ? _escape(u.bio) : 'No bio yet — add one to introduce yourself to study partners.'}
               </p>
             </div>
-            <button class="btn btn-primary" style="margin-top:18px;" id="p-edit">Edit profile</button>
+
+            <div style="margin-top:22px;padding-top:18px;border-top:1px solid var(--border);">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+                <div>
+                  <div class="section-title" style="margin-bottom:2px;">Your progress</div>
+                  <p style="font-size:12px;color:var(--muted);">
+                    ${level.next
+                      ? `${level.toNext} more session${level.toNext !== 1 ? 's' : ''} to reach <strong>${_escape(level.next.name)}</strong>`
+                      : 'You\'ve reached the highest level! 🎉'}
+                  </p>
+                </div>
+                <div style="text-align:right;font-size:12px;color:var(--muted);">
+                  ${level.attendedCount} sessions attended
+                </div>
+              </div>
+              <div style="height:10px;background:var(--bg);border-radius:10px;overflow:hidden;">
+                <div style="height:100%;width:${level.progress}%;background:linear-gradient(90deg, ${level.color}, var(--teal));border-radius:10px;transition:width 0.4s;"></div>
+              </div>
+            </div>
+
+            <div style="margin-top:22px;padding-top:18px;border-top:1px solid var(--border);">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
+                <div class="section-title" style="margin-bottom:0;">🏆 Achievements</div>
+                <span style="font-size:12px;color:var(--muted);">${earnedBadges.length} of ${badges.length} unlocked</span>
+              </div>
+
+              ${earnedBadges.length > 0 ? `
+                <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;">
+                  ${earnedBadges.map(b => `
+                    <div style="display:inline-flex;align-items:center;gap:6px;padding:6px 12px;background:var(--teal-lt);border:1px solid var(--teal);border-radius:20px;">
+                      <span style="font-size:16px;">${b.icon}</span>
+                      <span style="font-size:12px;font-weight:600;color:var(--teal);">${_escape(b.name)}</span>
+                    </div>
+                  `).join('')}
+                </div>
+              ` : ''}
+
+              <div style="display:grid;grid-template-columns:repeat(auto-fill, minmax(180px, 1fr));gap:12px;">
+                ${badges.map(b => `
+                  <div style="padding:14px;background:${b.earned ? 'var(--teal-lt)' : 'var(--bg)'};border:1px solid ${b.earned ? 'var(--teal)' : 'var(--border)'};border-radius:8px;position:relative;opacity:${b.earned ? '1' : '0.6'};">
+                    <div style="font-size:28px;margin-bottom:6px;${b.earned ? '' : 'filter:grayscale(1);'}">${b.icon}</div>
+                    <div style="font-size:13px;font-weight:600;margin-bottom:2px;">${_escape(b.name)}</div>
+                    <div style="font-size:11px;color:var(--muted);margin-bottom:8px;">${_escape(b.desc)}</div>
+                    <div style="height:5px;background:${b.earned ? 'var(--teal)' : 'var(--border)'};border-radius:3px;overflow:hidden;">
+                      <div style="height:100%;width:${(b.progress / b.target) * 100}%;background:var(--teal);border-radius:3px;"></div>
+                    </div>
+                    <div style="font-size:10px;color:var(--muted);margin-top:4px;text-align:right;">${b.progress} / ${b.target}</div>
+                    ${b.earned ? '<div style="position:absolute;top:8px;right:8px;background:var(--teal);color:#fff;font-size:9px;font-weight:700;padding:2px 6px;border-radius:20px;">✓ EARNED</div>' : ''}
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+
+            <button class="btn btn-primary" style="margin-top:22px;" id="p-edit">Edit profile</button>
           `}
         </div>
       </div>
