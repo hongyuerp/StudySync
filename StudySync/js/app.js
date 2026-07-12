@@ -1,0 +1,104 @@
+/* ============================================================
+   APP.JS — MAIN APPLICATION SHELL
+   ============================================================
+   Handles: routing between pages, sidebar rendering, boot logic.
+
+   ⚠️  This file is shared infrastructure. Avoid editing it unless
+       you're adding a new page or changing navigation.
+
+   Public API (used by feature files):
+     - App.render()          → re-render the whole app
+     - App.navigate(page)    → switch to a page ('dashboard', 'groups', ...)
+     - App.currentPage()     → get current page name
+   ============================================================ */
+
+const App = (function () {
+
+  let currentPage = 'dashboard';
+
+  // ============ ROUTING ============
+
+  const PAGES = {
+    dashboard:  { label: 'Dashboard',  icon: '📊', render: () => Dashboard.renderPage() },
+    groups:     { label: 'Groups',     icon: '👥', render: () => Groups.renderPage() },
+    sessions:   { label: 'Sessions',   icon: '📅', render: () => Sessions.renderPage() },
+    attendance: { label: 'Attendance', icon: '✅', render: () => Attendance.renderPage() },
+    profile:    { label: 'Profile',    icon: '👤', render: () => Auth.renderProfile() },
+  };
+
+  function navigate(page) {
+    if (!PAGES[page]) return;
+    currentPage = page;
+    render();
+  }
+
+  // ============ SIDEBAR ============
+
+  function _escape(s) {
+    return String(s || '').replace(/[&<>"']/g, c => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[c]));
+  }
+
+  function renderSidebar() {
+    const sidebar = document.getElementById('sidebar');
+    const user = DB.currentUser();
+    if (!user) return;
+
+    sidebar.innerHTML = `
+      <div class="sidebar-logo">
+        <h1>Study<span>Sync</span></h1>
+        <p>Study Group Tracker</p>
+      </div>
+      <nav>
+        ${Object.entries(PAGES).map(([key, page]) => `
+          <button class="nav-item ${currentPage === key ? 'active' : ''}" data-page="${key}">
+            <span class="icon">${page.icon}</span> ${page.label}
+          </button>
+        `).join('')}
+      </nav>
+      <div class="sidebar-footer">
+        <strong>${_escape(user.name)}</strong>
+        <p>${_escape(user.email)}</p>
+        <button class="btn btn-sm btn-secondary" style="margin-top:10px;width:100%;" id="logout-btn">Sign out</button>
+      </div>
+    `;
+
+    // Wire up nav clicks
+    sidebar.querySelectorAll('.nav-item').forEach(btn => {
+      btn.onclick = () => navigate(btn.dataset.page);
+    });
+    document.getElementById('logout-btn').onclick = () => Auth.logout();
+  }
+
+  // ============ MAIN RENDER ============
+
+  function render() {
+    const authScreen = document.getElementById('auth-screen');
+    const appScreen  = document.getElementById('app-screen');
+
+    if (!DB.currentUser()) {
+      // Not logged in → show auth screen
+      appScreen.classList.add('hidden');
+      authScreen.classList.remove('hidden');
+      Auth.renderAuthScreen();
+    } else {
+      // Logged in → show app
+      authScreen.classList.add('hidden');
+      appScreen.classList.remove('hidden');
+      renderSidebar();
+      PAGES[currentPage].render();
+    }
+  }
+
+  // ============ BOOT ============
+
+  document.addEventListener('DOMContentLoaded', render);
+
+  // ============ PUBLIC API ============
+  return {
+    render,
+    navigate,
+    currentPage: () => currentPage,
+  };
+})();
