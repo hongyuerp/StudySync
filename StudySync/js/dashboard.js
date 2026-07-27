@@ -3,26 +3,20 @@
    ============================================================
    Screen: Dashboard (Screen 2 in wireframes)
    Owner: Member 5
-   👉 Follows the same IIFE + public API pattern as auth.js.
 
-   DATA MODEL (read-only — no new tables):
-     DB.users        → { id, name, email, passwordHash, bio }
-     DB.groups       → { id, name, module, description, ownerId }
-     DB.memberships  → { id, groupId, userId, joinedAt }
-     DB.sessions     → { id, groupId, title, description, location, date, time, createdBy }
-     DB.attendance   → { id, sessionId, userId, present, markedBy, markedAt }
-       NOTE: attendance has no date of its own — resolve via sessionId → session.date.
-       A record counts as "attended" unless present === false (explicit absence).
+   Phase 2: All DB operations are async.
 
    Public API:
-     - Dashboard.renderPage()
+     - Dashboard.renderPage()      (async)
+     - Dashboard.computeLevel()    (async) — used by Profile
+     - Dashboard.computeBadges()   (async) — used by Profile
    ============================================================ */
 
 const Dashboard = (function () {
 
-  let chartInstance = null;  // keep reference to destroy on re-render
+  let chartInstance = null;
 
-  // ============ HELPERS (match auth.js / sessions.js conventions) ============
+  // ============ HELPERS ============
 
   function _escape(str) {
     return String(str || '').replace(/[&<>"']/g, c => ({
@@ -48,15 +42,15 @@ const Dashboard = (function () {
 
   // ============ STATS COMPUTATION ============
 
-  function computeStats() {
+  async function computeStats() {
     const uid = _currentUserId();
 
-    const myMemberships = DB.memberships.where(m => m.userId === uid);
+    const myMemberships = await DB.memberships.where(m => m.userId === uid);
     const myGroupIds = myMemberships.map(m => m.groupId);
-    const myGroups = DB.groups.where(g => myGroupIds.includes(g.id));
-    const mySessions = DB.sessions.where(s => myGroupIds.includes(s.groupId));
-
-    const sessionsById = new Map(DB.sessions.all().map(s => [s.id, s]));
+    const myGroups = await DB.groups.where(g => myGroupIds.includes(g.id));
+    const mySessions = await DB.sessions.where(s => myGroupIds.includes(s.groupId));
+    const allSessions = await DB.sessions.all();
+    const sessionsById = new Map(allSessions.map(s => [s.id, s]));
 
     const today = _todayStr();
     const upcomingAll = mySessions
@@ -65,7 +59,7 @@ const Dashboard = (function () {
     const upcoming = upcomingAll.slice(0, 5);
 
     // Attended = has an attendance record for the user, not explicitly marked absent.
-    const attended = DB.attendance.where(a => a.userId === uid && a.present !== false);
+    const attended = await DB.attendance.where(a => a.userId === uid && a.present !== false);
 
     const sessionCount = attended.length;
     const groupCount = myGroups.length;
@@ -100,7 +94,6 @@ const Dashboard = (function () {
     const cursor = new Date();
     cursor.setHours(0, 0, 0, 0);
 
-    // Streak stays "alive" through yesterday if nothing's logged for today yet.
     if (!dates.has(_toDateStr(cursor))) {
       cursor.setDate(cursor.getDate() - 1);
       if (!dates.has(_toDateStr(cursor))) return 0;
@@ -118,7 +111,7 @@ const Dashboard = (function () {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
-    const dayOfWeek = today.getDay(); // 0 = Sun ... 6 = Sat
+    const dayOfWeek = today.getDay();
     const diffToMonday = (dayOfWeek + 6) % 7;
     const thisMonday = new Date(today);
     thisMonday.setDate(today.getDate() - diffToMonday);
@@ -159,8 +152,8 @@ const Dashboard = (function () {
     `;
   }
 
-  function _renderUpcomingItem(s) {
-    const g = DB.groups.find(s.groupId);
+  async function _renderUpcomingItem(s) {
+    const g = await DB.groups.find(s.groupId);
     const d = new Date(s.date + 'T00:00');
     return `
       <div class="session-item">
@@ -170,15 +163,16 @@ const Dashboard = (function () {
         </div>
         <div class="session-info">
           <h4>${_escape(s.title)}</h4>
-          <p><strong>${_escape(g ? g.name : '')}</strong> · ${s.time}</p>
+          <p><strong>${_escape(g ? g.name : '')}</strong> · ${DB.formatTime(s.time)}</p>
           ${s.location ? `<p>📍 ${_escape(s.location)}</p>` : ''}
         </div>
       </div>
     `;
   }
 
-  function _renderGroupTile(g) {
-    const memberCount = DB.memberships.where(m => m.groupId === g.id).length;
+  async function _renderGroupTile(g) {
+    const members = await DB.memberships.where(m => m.groupId === g.id);
+    const memberCount = members.length;
     return `
       <div class="group-tile">
         <div class="avatar">${_initials(g.name)}</div>
@@ -192,13 +186,19 @@ const Dashboard = (function () {
 
   // ============ RENDER ============
 
-  function renderPage() {
+  async function renderPage() {
     _injectStyles();
 
     const container = document.getElementById('main-content');
-    const stats = computeStats();
-    const user = DB.currentUser();
+    const stats = await computeStats();
+    const user = await DB.currentUser();
     const firstName = (user && user.name) ? user.name.split(' ')[0] : 'there';
+
+    // Pre-render upcoming session items and group tiles
+    const upcomingItems = [];
+    for (const s of stats.upcoming) upcomingItems.push(await _renderUpcomingItem(s));
+    const groupTiles = [];
+    for (const g of stats.myGroups) groupTiles.push(await _renderGroupTile(g));
 
     container.innerHTML = `
       <div class="page">
@@ -232,8 +232,8 @@ const Dashboard = (function () {
             <button class="link-btn" id="dash-view-sessions">View all</button>
           </div>
           ${stats.upcoming.length === 0
-        ? `<div class="empty"><div class="icon">📅</div><p>No upcoming sessions</p><p style="font-size:12px;color:var(--muted);">Join a group or create a session to see it here.</p></div>`
-        : stats.upcoming.map(_renderUpcomingItem).join('')}
+            ? `<div class="empty"><div class="icon">📅</div><p>No upcoming sessions</p><p style="font-size:12px;color:var(--muted);">Join a group or create a session to see it here.</p></div>`
+            : upcomingItems.join('')}
         </div>
 
         <div class="eyebrow">Community</div>
@@ -243,8 +243,8 @@ const Dashboard = (function () {
             <button class="link-btn" id="dash-view-groups">View all</button>
           </div>
           ${stats.myGroups.length === 0
-        ? `<div class="empty"><div class="icon">👥</div><p>You have not joined any groups</p><p style="font-size:12px;color:var(--muted);">Your joined groups will appear here.</p></div>`
-        : `<div class="group-tiles">${stats.myGroups.map(_renderGroupTile).join('')}</div>`}
+            ? `<div class="empty"><div class="icon">👥</div><p>You have not joined any groups</p><p style="font-size:12px;color:var(--muted);">Your joined groups will appear here.</p></div>`
+            : `<div class="group-tiles">${groupTiles.join('')}</div>`}
         </div>
       </div>
     `;
@@ -294,10 +294,6 @@ const Dashboard = (function () {
   }
 
   // ============ SCOPED STYLES ============
-  // No dedicated stat-card / chart styles exist in styles.css yet, so these
-  // are injected once here. Uses the same CSS vars (--border, --muted, --text)
-  // as the rest of the app so it stays on-theme. Safe to delete this block
-  // once equivalent rules are added to styles.css.
   function _injectStyles() {
     if (document.getElementById('dashboard-inline-styles')) return;
     const style = document.createElement('style');
@@ -356,7 +352,6 @@ const Dashboard = (function () {
     document.head.appendChild(style);
   }
 
-
   // ============ GAMIFICATION (Levels + Badges) ============
 
   const LEVELS = [
@@ -367,9 +362,10 @@ const Dashboard = (function () {
     { level: 5, name: 'Study Champion', min: 50, color: '#7C2D12' },
   ];
 
-  function computeLevel(userId) {
+  async function computeLevel(userId) {
     userId = userId || _currentUserId();
-    const attendedCount = DB.attendance.where(a => a.userId === userId && a.present !== false).length;
+    const rows = await DB.attendance.where(a => a.userId === userId && a.present !== false);
+    const attendedCount = rows.length;
 
     let current = LEVELS[0];
     let next = LEVELS[1];
@@ -388,14 +384,15 @@ const Dashboard = (function () {
     return { ...current, attendedCount, next, progress, toNext: next ? next.min - attendedCount : 0 };
   }
 
-  function computeBadges(userId) {
+  async function computeBadges(userId) {
     userId = userId || _currentUserId();
 
-    const attended = DB.attendance.where(a => a.userId === userId && a.present !== false);
-    const memberships = DB.memberships.where(m => m.userId === userId);
-    const ledSessions = DB.sessions.where(s => s.createdBy === userId);
+    const attended = await DB.attendance.where(a => a.userId === userId && a.present !== false);
+    const memberships = await DB.memberships.where(m => m.userId === userId);
+    const ledSessions = await DB.sessions.where(s => s.createdBy === userId);
 
-    const sessionsById = new Map(DB.sessions.all().map(s => [s.id, s]));
+    const allSessions = await DB.sessions.all();
+    const sessionsById = new Map(allSessions.map(s => [s.id, s]));
     const streak = _computeStreak(attended, sessionsById);
 
     const weekBuckets = {};

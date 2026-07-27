@@ -22,6 +22,7 @@ const Auth = (function () {
   let authMode = 'login';   // 'login' or 'register'
   let profileEditing = false;
   let profileSaved = false;
+  let profileError = '';
 
   // ============ HELPERS ============
 
@@ -42,11 +43,15 @@ const Auth = (function () {
 
   // ============ AUTH ACTIONS ============
 
-  function registerUser(name, email, password) {
-    const existing = DB.users.where(u => u.email === email);
+  async function registerUser(name, email, password) {
+    const existing = await DB.users.where(u => u.email === email);
     if (existing.length > 0) throw new Error('Email already registered');
 
-    const user = DB.users.create({
+    // Block duplicate names (case-insensitive)
+    const nameTaken = await DB.users.where(u => u.name.toLowerCase() === name.trim().toLowerCase());
+    if (nameTaken.length > 0) throw new Error('That name is already taken. Please choose another.');
+
+    const user = await DB.users.create({
       name,
       email,
       passwordHash: _hash(password),
@@ -56,8 +61,9 @@ const Auth = (function () {
     return user;
   }
 
-  function loginUser(email, password) {
-    const user = DB.users.where(u => u.email === email && u.passwordHash === _hash(password))[0];
+  async function loginUser(email, password) {
+    const users = await DB.users.where(u => u.email === email && u.passwordHash === _hash(password));
+    const user = users[0];
     if (!user) throw new Error('Invalid email or password');
     DB.currentUserId.set(user.id);
     return user;
@@ -112,7 +118,7 @@ const Auth = (function () {
       renderAuthScreen();
     };
 
-    document.getElementById('auth-form').onsubmit = e => {
+    document.getElementById('auth-form').onsubmit = async e => {
       e.preventDefault();
       const err = document.getElementById('auth-error');
       err.innerHTML = '';
@@ -120,10 +126,10 @@ const Auth = (function () {
         const email = document.getElementById('auth-email').value.trim();
         const password = document.getElementById('auth-password').value;
         if (authMode === 'login') {
-          loginUser(email, password);
+          await loginUser(email, password);
         } else {
           const name = document.getElementById('auth-name').value.trim();
-          registerUser(name, email, password);
+          await registerUser(name, email, password);
         }
         App.render();  // switch to app screen
       } catch (e) {
@@ -134,16 +140,16 @@ const Auth = (function () {
 
   // ============ RENDER: PROFILE PAGE ============
 
-  function renderProfile() {
+  async function renderProfile() {
     const container = document.getElementById('main-content');
-    const u = DB.currentUser();
+    const u = await DB.currentUser();
     const joined = new Date(u.createdAt).toLocaleDateString('en-SG', {
       day: 'numeric', month: 'long', year: 'numeric'
     });
 
     // Level + badges (Member 5's Dashboard exposes these)
-    const level = Dashboard.computeLevel(u.id);
-    const badges = Dashboard.computeBadges(u.id);
+    const level = await Dashboard.computeLevel(u.id);
+    const badges = await Dashboard.computeBadges(u.id);
     const earnedBadges = badges.filter(b => b.earned);
 
     container.innerHTML = `
@@ -166,6 +172,7 @@ const Auth = (function () {
           </div>
 
           ${profileSaved ? '<div class="success-msg">✓ Profile updated</div>' : ''}
+          ${profileError ? `<div class="error-msg">${_escape(profileError)}</div>` : ''}
 
           ${profileEditing ? `
             <form id="profile-form">
@@ -250,15 +257,27 @@ const Auth = (function () {
 
     // Wire up events
     if (profileEditing) {
-      document.getElementById('p-cancel').onclick = () => { profileEditing = false; renderProfile(); };
-      document.getElementById('profile-form').onsubmit = e => {
+      document.getElementById('p-cancel').onclick = () => { profileEditing = false; profileError = ''; renderProfile(); };
+      document.getElementById('profile-form').onsubmit = async e => {
         e.preventDefault();
-        DB.users.update(u.id, {
-          name: document.getElementById('p-name').value.trim(),
-          bio: document.getElementById('p-bio').value.trim(),
-        });
+
+        const newName = document.getElementById('p-name').value.trim();
+        const newBio = document.getElementById('p-bio').value.trim();
+
+        // Block duplicate name (case-insensitive), excluding this user's own record
+        const nameTaken = await DB.users.where(other =>
+          other.id !== u.id && other.name.toLowerCase() === newName.toLowerCase()
+        );
+        if (nameTaken.length > 0) {
+          profileError = 'That name is already taken. Please choose another.';
+          renderProfile();
+          return;
+        }
+
+        await DB.users.update(u.id, { name: newName, bio: newBio });
         profileEditing = false;
         profileSaved = true;
+        profileError = '';
         renderProfile();
         // App.render() re-renders sidebar to show new name
         setTimeout(() => App.render(), 100);

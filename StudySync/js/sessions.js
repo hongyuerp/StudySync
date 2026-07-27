@@ -3,28 +3,9 @@
    ============================================================
    Screen: Sessions (Screen 4 in wireframes)
    Owner: Member 3
-   👉 Follows the same IIFE + public API pattern as auth.js.
 
-   RULES (per team decision):
-     - Only the GROUP LEADER (the group's ownerId) can schedule
-       a session for that group. The "+ Schedule Session" modal
-       only lists groups the current user leads.
-     - Any group member can RSVP "Going" / cancel their RSVP on
-       an upcoming session.
-     - Only the GROUP LEADER can mark attendance — for every
-       member of the group, not just themselves. This is a
-       roll-call the leader takes after/during the session.
-     - Only the GROUP LEADER can delete a session they created.
-
-   DATA MODEL:
-     DB.sessions   → { id, groupId, title, description, location, date, time, createdBy, createdAt }
-     DB.rsvps      → { id, sessionId, userId, status }              status: 'going'
-     DB.attendance → { id, sessionId, userId, present, markedBy, markedAt }
-
-   Deleting a session also removes its rsvps and attendance records.
-
-   Public API (called from app.js):
-     - Sessions.renderPage()
+   Phase 2: All DB operations are async. Every DB.* call needs
+   `await`, and every function that calls them is marked `async`.
    ============================================================ */
 
 const Sessions = (function () {
@@ -55,53 +36,59 @@ const Sessions = (function () {
     return new Date().toISOString().slice(0, 10);
   }
 
-  function _isLeader(groupId) {
-    const g = DB.groups.find(groupId);
+  async function _isLeader(groupId) {
+    const g = await DB.groups.find(groupId);
     return !!g && g.ownerId === _currentUserId();
   }
 
-  // Groups the current user leads (owns) — the only groups they may schedule for
-  function _myLeaderGroups() {
+  async function _myLeaderGroups() {
     const uid = _currentUserId();
-    return DB.groups.where(g => g.ownerId === uid);
+    return await DB.groups.where(g => g.ownerId === uid);
   }
 
-  // Groups the current user belongs to at all (leader or regular member)
-  function _myGroupIds() {
+  async function _myGroupIds() {
     const uid = _currentUserId();
-    return DB.memberships.where(m => m.userId === uid).map(m => m.groupId);
+    const rows = await DB.memberships.where(m => m.userId === uid);
+    return rows.map(m => m.groupId);
   }
 
-  function _groupMembers(groupId) {
-    return DB.memberships.where(m => m.groupId === groupId)
-      .map(m => DB.users.find(m.userId))
-      .filter(Boolean);
+  async function _groupMembers(groupId) {
+    const rows = await DB.memberships.where(m => m.groupId === groupId);
+    const members = [];
+    for (const m of rows) {
+      const u = await DB.users.find(m.userId);
+      if (u) members.push(u);
+    }
+    return members;
   }
 
-  function _myRsvp(sessionId) {
+  async function _myRsvp(sessionId) {
     const uid = _currentUserId();
-    return DB.rsvps.where(r => r.sessionId === sessionId && r.userId === uid)[0] || null;
+    const rows = await DB.rsvps.where(r => r.sessionId === sessionId && r.userId === uid);
+    return rows[0] || null;
   }
 
-  function _goingCount(sessionId) {
-    return DB.rsvps.where(r => r.sessionId === sessionId && r.status === 'going').length;
+  async function _goingCount(sessionId) {
+    const rows = await DB.rsvps.where(r => r.sessionId === sessionId && r.status === 'going');
+    return rows.length;
   }
 
-  function _attendanceFor(sessionId) {
-    return DB.attendance.where(a => a.sessionId === sessionId);
+  async function _attendanceFor(sessionId) {
+    return await DB.attendance.where(a => a.sessionId === sessionId);
   }
 
   // ============ ACTIONS ============
 
-  function createSession(groupId, title, description, location, date, time) {
-    if (!_isLeader(groupId)) {
+  async function createSession(groupId, title, description, location, date, time) {
+    if (!(await _isLeader(groupId))) {
       throw new Error('Only the group leader can schedule sessions for this group');
     }
     if (!title || !title.trim()) throw new Error('Session title is required');
     if (!date || !time) throw new Error('Date and time are required');
+    if (date < _todayStr()) throw new Error('Sessions cannot be scheduled in the past');
 
     const uid = _currentUserId();
-    const session = DB.sessions.create({
+    const session = await DB.sessions.create({
       groupId,
       title: title.trim(),
       description: (description || '').trim(),
@@ -111,58 +98,56 @@ const Sessions = (function () {
       createdBy: uid,
     });
     // Auto-RSVP the leader as going
-    DB.rsvps.create({ sessionId: session.id, userId: uid, status: 'going' });
+    await DB.rsvps.create({ sessionId: session.id, userId: uid, status: 'going' });
     return session;
   }
 
-  function deleteSession(id) {
-    const session = DB.sessions.find(id);
+  async function deleteSession(id) {
+    const session = await DB.sessions.find(id);
     if (!session) return;
-    if (!_isLeader(session.groupId)) {
+    if (!(await _isLeader(session.groupId))) {
       throw new Error('Only the group leader can delete this session');
     }
-    DB.sessions.removeWhere(s => s.id === id);
-    DB.rsvps.removeWhere(r => r.sessionId === id);
-    DB.attendance.removeWhere(a => a.sessionId === id);
+    await DB.sessions.removeWhere(s => s.id === id);
+    await DB.rsvps.removeWhere(r => r.sessionId === id);
+    await DB.attendance.removeWhere(a => a.sessionId === id);
   }
 
-  // Member-facing: toggle own "Going" RSVP
-  function toggleRsvp(sessionId) {
+  async function toggleRsvp(sessionId) {
     const uid = _currentUserId();
-    const existing = _myRsvp(sessionId);
+    const existing = await _myRsvp(sessionId);
     if (existing) {
-      DB.rsvps.removeWhere(r => r.id === existing.id);
+      await DB.rsvps.removeWhere(r => r.id === existing.id);
     } else {
-      DB.rsvps.create({ sessionId, userId: uid, status: 'going' });
+      await DB.rsvps.create({ sessionId, userId: uid, status: 'going' });
     }
   }
 
-  // Leader-only: mark a single member present/absent for a session
-  function setAttendance(sessionId, userId, present) {
-    const session = DB.sessions.find(sessionId);
+  async function setAttendance(sessionId, userId, present) {
+    const session = await DB.sessions.find(sessionId);
     if (!session) return;
-    if (!_isLeader(session.groupId)) {
+    if (!(await _isLeader(session.groupId))) {
       throw new Error('Only the group leader can mark attendance');
     }
     const uid = _currentUserId();
-    const existing = DB.attendance.where(a => a.sessionId === sessionId && a.userId === userId)[0];
+    const existing = (await DB.attendance.where(a => a.sessionId === sessionId && a.userId === userId))[0];
     if (existing) {
-      DB.attendance.update(existing.id, { present, markedBy: uid, markedAt: new Date().toISOString() });
+      await DB.attendance.update(existing.id, { present, markedBy: uid, markedAt: new Date().toISOString() });
     } else {
-      DB.attendance.create({ sessionId, userId, present, markedBy: uid, markedAt: new Date().toISOString() });
+      await DB.attendance.create({ sessionId, userId, present, markedBy: uid, markedAt: new Date().toISOString() });
     }
   }
 
   // ============ RENDER ============
 
-  function renderPage() {
+  async function renderPage() {
     const container = document.getElementById('main-content');
     const uid = _currentUserId();
-    const myGroupIds = _myGroupIds();
-    const leaderGroups = _myLeaderGroups();
+    const myGroupIds = await _myGroupIds();
+    const leaderGroups = await _myLeaderGroups();
     const canSchedule = leaderGroups.length > 0;
 
-    const mySessions = DB.sessions.where(s => myGroupIds.includes(s.groupId));
+    const mySessions = await DB.sessions.where(s => myGroupIds.includes(s.groupId));
     const today = _todayStr();
     const upcoming = mySessions
       .filter(s => s.date >= today)
@@ -170,6 +155,17 @@ const Sessions = (function () {
     const past = mySessions
       .filter(s => s.date < today)
       .sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
+
+    // Pre-render each session item
+    const upcomingHtml = [];
+    for (const s of upcoming) upcomingHtml.push(await _renderSessionItem(s, uid, true));
+    const pastHtml = [];
+    for (const s of past) pastHtml.push(await _renderSessionItem(s, uid, false));
+
+    // Attendance modal needs async data
+    const attendanceModalHtml = attendanceSessionId
+      ? await _renderAttendanceModal(attendanceSessionId)
+      : '';
 
     container.innerHTML = `
       <div class="page">
@@ -190,32 +186,32 @@ const Sessions = (function () {
         <div class="card" style="margin-bottom:20px;">
           <div class="section-title">Upcoming sessions</div>
           ${upcoming.length === 0
-        ? '<div class="empty"><div class="icon">📅</div><p>No upcoming sessions</p></div>'
-        : upcoming.map(s => _renderSessionItem(s, uid, true)).join('')}
+            ? '<div class="empty"><div class="icon">📅</div><p>No upcoming sessions</p></div>'
+            : upcomingHtml.join('')}
         </div>
 
         ${past.length > 0 ? `
           <div class="card">
             <div class="section-title">Past sessions</div>
-            ${past.map(s => _renderSessionItem(s, uid, false)).join('')}
+            ${pastHtml.join('')}
           </div>
         ` : ''}
       </div>
 
       ${modalOpen ? _renderScheduleModal(leaderGroups) : ''}
-      ${attendanceSessionId ? _renderAttendanceModal(attendanceSessionId) : ''}
+      ${attendanceModalHtml}
     `;
 
     _wireEvents();
   }
 
-  function _renderSessionItem(s, uid, isUpcoming) {
-    const g = DB.groups.find(s.groupId);
-    const leader = _isLeader(s.groupId);
-    const rsvp = _myRsvp(s.id);
+  async function _renderSessionItem(s, uid, isUpcoming) {
+    const g = await DB.groups.find(s.groupId);
+    const leader = await _isLeader(s.groupId);
+    const rsvp = await _myRsvp(s.id);
     const going = !!rsvp;
-    const goingCount = _goingCount(s.id);
-    const attendance = _attendanceFor(s.id);
+    const goingCount = await _goingCount(s.id);
+    const attendance = await _attendanceFor(s.id);
     const presentCount = attendance.filter(a => a.present).length;
     const iAttended = attendance.some(a => a.userId === uid && a.present);
     const d = new Date(s.date + 'T00:00');
@@ -231,7 +227,7 @@ const Sessions = (function () {
             ${going && isUpcoming ? '<span class="badge badge-green">Going</span>' : ''}
             ${!isUpcoming && iAttended ? '<span class="badge badge-green">Attended</span>' : ''}
           </h4>
-          <p><strong>${_escape(g ? g.name : '')}</strong> · ${s.time}</p>
+          <p><strong>${_escape(g ? g.name : '')}</strong> · ${DB.formatTime(s.time)}</p>
           ${s.location ? `<p>📍 ${_escape(s.location)}</p>` : ''}
           ${s.description ? `<p style="font-style:italic;margin-top:2px;">${_escape(s.description)}</p>` : ''}
           <p style="font-size:11px;color:var(--muted);margin-top:4px;">
@@ -271,7 +267,7 @@ const Sessions = (function () {
             <div class="form-row">
               <div class="form-group">
                 <label>Date</label>
-                <input id="s-date" type="date" value="${_todayStr()}" required />
+                <input id="s-date" type="date" value="${_todayStr()}" min="${_todayStr()}" required />
               </div>
               <div class="form-group">
                 <label>Time</label>
@@ -296,12 +292,12 @@ const Sessions = (function () {
     `;
   }
 
-  function _renderAttendanceModal(sessionId) {
-    const session = DB.sessions.find(sessionId);
+  async function _renderAttendanceModal(sessionId) {
+    const session = await DB.sessions.find(sessionId);
     if (!session) return '';
-    const group = DB.groups.find(session.groupId);
-    const members = _groupMembers(session.groupId);
-    const existing = _attendanceFor(sessionId);
+    const group = await DB.groups.find(session.groupId);
+    const members = await _groupMembers(session.groupId);
+    const existing = await _attendanceFor(sessionId);
 
     return `
       <div class="modal-backdrop" id="attendance-modal-backdrop">
@@ -312,18 +308,18 @@ const Sessions = (function () {
           </p>
           <div style="display:flex;flex-direction:column;gap:2px;max-height:320px;overflow-y:auto;">
             ${members.map(m => {
-      const existingRecord = existing.find(a => a.userId === m.id);
-      const checked = attendanceDraft.hasOwnProperty(m.id)
-        ? attendanceDraft[m.id]
-        : !!(existingRecord && existingRecord.present);
-      return `
+              const existingRecord = existing.find(a => a.userId === m.id);
+              const checked = attendanceDraft.hasOwnProperty(m.id)
+                ? attendanceDraft[m.id]
+                : !!(existingRecord && existingRecord.present);
+              return `
                 <label style="display:flex;align-items:center;gap:10px;padding:8px 4px;border-bottom:1px solid var(--border);cursor:pointer;">
                   <input type="checkbox" data-attend-member="${m.id}" ${checked ? 'checked' : ''} style="width:16px;height:16px;" />
                   <div class="avatar">${_initials(m.name)}</div>
                   <span style="font-size:13px;">${_escape(m.name)}${m.id === session.createdBy ? ' <span class="badge badge-gray">Leader</span>' : ''}</span>
                 </label>
               `;
-    }).join('')}
+            }).join('')}
           </div>
           <div style="display:flex;gap:10px;margin-top:18px;">
             <button class="btn btn-primary" id="attendance-save">Save attendance</button>
@@ -343,13 +339,17 @@ const Sessions = (function () {
     }
 
     document.querySelectorAll('[data-rsvp]').forEach(btn => {
-      btn.onclick = () => { toggleRsvp(Number(btn.dataset.rsvp)); renderPage(); };
+      btn.onclick = async () => { await toggleRsvp(Number(btn.dataset.rsvp)); renderPage(); };
     });
 
     document.querySelectorAll('[data-delete]').forEach(btn => {
-      btn.onclick = () => {
+      btn.onclick = async () => {
         if (window.confirm('Delete this session? This also clears its RSVPs and attendance.')) {
-          deleteSession(Number(btn.dataset.delete));
+          try {
+            await deleteSession(Number(btn.dataset.delete));
+          } catch (err) {
+            window.alert(err.message);
+          }
           renderPage();
         }
       };
@@ -369,10 +369,10 @@ const Sessions = (function () {
       backdrop.onclick = e => { if (e.target === backdrop) { modalOpen = false; renderPage(); } };
       document.getElementById('s-cancel').onclick = () => { modalOpen = false; renderPage(); };
 
-      document.getElementById('session-form').onsubmit = e => {
+      document.getElementById('session-form').onsubmit = async e => {
         e.preventDefault();
         try {
-          createSession(
+          await createSession(
             Number(document.getElementById('s-group').value),
             document.getElementById('s-title').value,
             document.getElementById('s-description').value,
@@ -402,18 +402,19 @@ const Sessions = (function () {
         cb.onchange = () => { attendanceDraft[Number(cb.dataset.attendMember)] = cb.checked; };
       });
 
-      document.getElementById('attendance-save').onclick = () => {
+      document.getElementById('attendance-save').onclick = async () => {
         const sid = attendanceSessionId;
-        const session = DB.sessions.find(sid);
-        const members = _groupMembers(session.groupId);
+        const session = await DB.sessions.find(sid);
+        const members = await _groupMembers(session.groupId);
+        const existingRecords = await _attendanceFor(sid);
         try {
-          members.forEach(m => {
-            const existingRecord = _attendanceFor(sid).find(a => a.userId === m.id);
+          for (const m of members) {
+            const existingRecord = existingRecords.find(a => a.userId === m.id);
             const present = attendanceDraft.hasOwnProperty(m.id)
               ? attendanceDraft[m.id]
               : !!(existingRecord && existingRecord.present);
-            setAttendance(sid, m.id, present);
-          });
+            await setAttendance(sid, m.id, present);
+          }
           attendanceSessionId = null;
           attendanceDraft = {};
           renderPage();

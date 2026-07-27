@@ -2,39 +2,23 @@
    GROUPS.JS — MEMBER 2'S FEATURE
    ============================================================
    Screen: Groups (Screen 3 in wireframes)
-   Owner: Member 2
+   Owner: Member 2 (Tanesh)
 
-   👉 See auth.js for the reference pattern (IIFE + public API).
+   Phase 2: All DB operations are now async — every DB.* call
+   requires `await`, and every function/handler that calls them
+   is marked `async`.
 
-   Acceptance criteria (from Team Briefing Section 3):
-     [x] "+ New Group" button opens a modal with fields:
-         - name (required)
-         - module code
-         - description
-     [x] Creating a group auto-adds the creator as a member
-     [x] Tabs toggle between "All Groups" and "My Groups"
-     [x] Each card shows: name, module chip, description, member count, owner
-     [x] "Join" button if not a member; "Leave" if member (with confirm)
-
-   DATA MODEL:
-     DB.groups      → { id, name, module, description, ownerId, createdAt }
-     DB.memberships → { id, groupId, userId, role, createdAt }
-                        role is "leader" or "member"
-
-   NOTE: The group creator's membership record is stored with
-   role: 'leader'. sessions.js checks leadership via
-   group.ownerId === currentUserId, so both stay in sync —
-   whoever creates the group is both g.ownerId AND has a
-   'leader' membership row.
-
-   Public API (called from app.js):
-     - Groups.renderPage()
+   Public API:
+     - Groups.renderPage()      (async)
+     - Groups.createGroup()     (async)
+     - Groups.joinGroup()       (async)
+     - Groups.leaveGroup()      (async)
    ============================================================ */
 
 const Groups = (function () {
 
   // ============ INTERNAL STATE ============
-  let activeTab = 'all';     // 'all' | 'mine'
+  let activeTab = 'all';   // 'all' | 'mine'
   let modalOpen = false;
   let formError = '';
 
@@ -50,32 +34,43 @@ const Groups = (function () {
     return DB.currentUserId.get();
   }
 
-  function _members(groupId) {
-    return DB.memberships.where(m => m.groupId === groupId)
-      .map(m => DB.users.find(m.userId))
-      .filter(Boolean);
+  async function _memberCount(groupId) {
+    const rows = await DB.memberships.where(m => m.groupId === groupId);
+    return rows.length;
   }
 
-  function _memberCount(groupId) {
-    return DB.memberships.where(m => m.groupId === groupId).length;
+  async function _isMember(groupId, userId) {
+    const rows = await DB.memberships.where(m => m.groupId === groupId && m.userId === userId);
+    return rows.length > 0;
   }
 
-  function _isMember(groupId, userId) {
-    return DB.memberships.where(m => m.groupId === groupId && m.userId === userId).length > 0;
-  }
-
-  function _myGroupIds() {
+  async function _myGroupIds() {
     const uid = _currentUserId();
-    return DB.memberships.where(m => m.userId === uid).map(m => m.groupId);
+    const rows = await DB.memberships.where(m => m.userId === uid);
+    return rows.map(m => m.groupId);
   }
 
   // ============ ACTIONS ============
 
-  function createGroup(name, module, description) {
+  async function createGroup(name, module, description) {
     const uid = _currentUserId();
     if (!name || !name.trim()) throw new Error('Group name is required');
 
-    const group = DB.groups.create({
+    // Block duplicate group name (case-insensitive)
+    const nameTaken = await DB.groups.where(g => g.name.toLowerCase() === name.trim().toLowerCase());
+    if (nameTaken.length > 0) {
+      throw new Error('A group with that name already exists. Please choose another name.');
+    }
+
+    // Profanity check — uses the profanity-cleaner library loaded from CDN.
+    if (typeof profanityCleaner !== 'undefined') {
+      const cleaned = profanityCleaner.clean(name);
+      if (cleaned !== name) {
+        throw new Error('Group name contains inappropriate language. Please choose another name.');
+      }
+    }
+
+    const group = await DB.groups.create({
       name: name.trim(),
       module: (module || '').trim(),
       description: (description || '').trim(),
@@ -83,37 +78,43 @@ const Groups = (function () {
     });
 
     // Auto-add the creator as a member (and leader)
-    DB.memberships.create({ groupId: group.id, userId: uid, role: 'leader' });
+    await DB.memberships.create({ groupId: group.id, userId: uid, role: 'leader' });
 
     return group;
   }
 
-  function joinGroup(groupId) {
+  async function joinGroup(groupId) {
     const uid = _currentUserId();
-    if (_isMember(groupId, uid)) return; // already a member, no-op
-    DB.memberships.create({ groupId, userId: uid, role: 'member' });
+    if (await _isMember(groupId, uid)) return; // already a member, no-op
+    await DB.memberships.create({ groupId, userId: uid, role: 'member' });
   }
 
-  function leaveGroup(groupId) {
+  async function leaveGroup(groupId) {
     const uid = _currentUserId();
-    const group = DB.groups.find(groupId);
+    const group = await DB.groups.find(groupId);
     if (group && group.ownerId === uid) {
       throw new Error('The group leader can\'t leave their own group. Delete the group instead.');
     }
-    DB.memberships.removeWhere(m => m.groupId === groupId && m.userId === uid);
+    await DB.memberships.removeWhere(m => m.groupId === groupId && m.userId === uid);
   }
 
   // ============ RENDER ============
 
-  function renderPage() {
+  async function renderPage() {
     const container = document.getElementById('main-content');
     const uid = _currentUserId();
-    const myGroupIds = _myGroupIds();
+    const myGroupIds = await _myGroupIds();
 
-    const allGroups = DB.groups.all();
+    const allGroups = await DB.groups.all();
     const groupsToShow = activeTab === 'mine'
       ? allGroups.filter(g => myGroupIds.includes(g.id))
       : allGroups;
+
+    // Pre-compute per-card data since template literal rendering is sync
+    const cards = [];
+    for (const g of groupsToShow) {
+      cards.push(await _renderGroupCard(g, uid));
+    }
 
     container.innerHTML = `
       <div class="page">
@@ -132,7 +133,7 @@ const Groups = (function () {
 
         ${groupsToShow.length === 0
           ? `<div class="empty"><div class="icon">👥</div><p>${activeTab === 'mine' ? "You haven't joined any groups yet." : 'No groups yet — create the first one!'}</p></div>`
-          : `<div class="card-grid">${groupsToShow.map(g => _renderGroupCard(g, uid)).join('')}</div>`
+          : `<div class="card-grid">${cards.join('')}</div>`
         }
       </div>
 
@@ -142,10 +143,10 @@ const Groups = (function () {
     _wireEvents();
   }
 
-  function _renderGroupCard(g, uid) {
-    const owner = DB.users.find(g.ownerId);
-    const memberCount = _memberCount(g.id);
-    const isMember = _isMember(g.id, uid);
+  async function _renderGroupCard(g, uid) {
+    const owner = await DB.users.find(g.ownerId);
+    const memberCount = await _memberCount(g.id);
+    const isMember = await _isMember(g.id, uid);
     const isOwner = g.ownerId === uid;
 
     return `
@@ -218,17 +219,17 @@ const Groups = (function () {
     };
 
     document.querySelectorAll('[data-join]').forEach(btn => {
-      btn.onclick = () => {
-        joinGroup(Number(btn.dataset.join));
+      btn.onclick = async () => {
+        await joinGroup(Number(btn.dataset.join));
         renderPage();
       };
     });
 
     document.querySelectorAll('[data-leave]').forEach(btn => {
-      btn.onclick = () => {
+      btn.onclick = async () => {
         if (window.confirm('Leave this group?')) {
           try {
-            leaveGroup(Number(btn.dataset.leave));
+            await leaveGroup(Number(btn.dataset.leave));
           } catch (err) {
             window.alert(err.message);
           }
@@ -249,10 +250,10 @@ const Groups = (function () {
         modalOpen = false;
         renderPage();
       };
-      document.getElementById('group-form').onsubmit = e => {
+      document.getElementById('group-form').onsubmit = async e => {
         e.preventDefault();
         try {
-          createGroup(
+          await createGroup(
             document.getElementById('g-name').value,
             document.getElementById('g-module').value,
             document.getElementById('g-description').value

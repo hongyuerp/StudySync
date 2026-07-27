@@ -3,11 +3,11 @@
    ============================================================
    Handles: routing between pages, sidebar rendering, boot logic.
 
-   ⚠️  This file is shared infrastructure. Avoid editing it unless
-       you're adding a new page or changing navigation.
+   Phase 2: async because DB.currentUser() is now async
+   (it fetches from Supabase).
 
    Public API (used by feature files):
-     - App.render()          → re-render the whole app
+     - App.render()          → re-render the whole app (async)
      - App.navigate(page)    → switch to a page ('dashboard', 'groups', ...)
      - App.currentPage()     → get current page name
    ============================================================ */
@@ -40,9 +40,9 @@ const App = (function () {
     }[c]));
   }
 
-  function renderSidebar() {
+  async function renderSidebar() {
     const sidebar = document.getElementById('sidebar');
-    const user = DB.currentUser();
+    const user = await DB.currentUser();
     if (!user) return;
 
     sidebar.innerHTML = `
@@ -73,11 +73,12 @@ const App = (function () {
 
   // ============ MAIN RENDER ============
 
-  function render() {
+  async function render() {
     const authScreen = document.getElementById('auth-screen');
     const appScreen  = document.getElementById('app-screen');
 
-    if (!DB.currentUser()) {
+    const user = await DB.currentUser();
+    if (!user) {
       // Not logged in → show auth screen
       appScreen.classList.add('hidden');
       authScreen.classList.remove('hidden');
@@ -86,7 +87,7 @@ const App = (function () {
       // Logged in → show app
       authScreen.classList.add('hidden');
       appScreen.classList.remove('hidden');
-      renderSidebar();
+      await renderSidebar();
       PAGES[currentPage].render();
     }
   }
