@@ -2,41 +2,27 @@
    GROUPS.JS — MEMBER 2'S FEATURE
    ============================================================
    Screen: Groups (Screen 3 in wireframes)
-   Owner: Member 2
+   Owner: Member 2 (Tanesh)
 
-   👉 See auth.js for the reference pattern (IIFE + public API).
+   Phase 2: All DB operations are now async — every DB.* call
+   requires `await`, and every function/handler that calls them
+   is marked `async`.
 
-   Acceptance criteria (from Team Briefing Section 3):
-     [x] "+ New Group" button opens a modal with fields:
-         - name (required)
-         - module code
-         - description
-     [x] Creating a group auto-adds the creator as a member
-     [x] Tabs toggle between "All Groups" and "My Groups"
-     [x] Each card shows: name, module chip, description, member count, owner
-     [x] "Join" button if not a member; "Leave" if member (with confirm)
-
-   DATA MODEL:
-     DB.groups      → { id, name, module, description, ownerId, createdAt }
-     DB.memberships → { id, groupId, userId, role, createdAt }
-                        role is "leader" or "member"
-
-   NOTE: The group creator's membership record is stored with
-   role: 'leader'. sessions.js checks leadership via
-   group.ownerId === currentUserId, so both stay in sync —
-   whoever creates the group is both g.ownerId AND has a
-   'leader' membership row.
-
-   Public API (called from app.js):
-     - Groups.renderPage()
+   Public API:
+     - Groups.renderPage()      (async)
+     - Groups.createGroup()     (async)
+     - Groups.joinGroup()       (async)
+     - Groups.leaveGroup()      (async)
    ============================================================ */
 
 const Groups = (function () {
 
   // ============ INTERNAL STATE ============
-  let activeTab = 'all';     // 'all' | 'mine'
+  let activeTab = 'all';   // 'all' | 'mine'
   let modalOpen = false;
   let formError = '';
+  let editingGroupId = null; // groupId currently being edited, or null
+  let editFormError = '';
 
   // ============ HELPERS ============
 
@@ -50,32 +36,43 @@ const Groups = (function () {
     return DB.currentUserId.get();
   }
 
-  function _members(groupId) {
-    return DB.memberships.where(m => m.groupId === groupId)
-      .map(m => DB.users.find(m.userId))
-      .filter(Boolean);
+  async function _memberCount(groupId) {
+    const rows = await DB.memberships.where(m => m.groupId === groupId);
+    return rows.length;
   }
 
-  function _memberCount(groupId) {
-    return DB.memberships.where(m => m.groupId === groupId).length;
+  async function _isMember(groupId, userId) {
+    const rows = await DB.memberships.where(m => m.groupId === groupId && m.userId === userId);
+    return rows.length > 0;
   }
 
-  function _isMember(groupId, userId) {
-    return DB.memberships.where(m => m.groupId === groupId && m.userId === userId).length > 0;
-  }
-
-  function _myGroupIds() {
+  async function _myGroupIds() {
     const uid = _currentUserId();
-    return DB.memberships.where(m => m.userId === uid).map(m => m.groupId);
+    const rows = await DB.memberships.where(m => m.userId === uid);
+    return rows.map(m => m.groupId);
   }
 
   // ============ ACTIONS ============
 
-  function createGroup(name, module, description) {
+  async function createGroup(name, module, description) {
     const uid = _currentUserId();
     if (!name || !name.trim()) throw new Error('Group name is required');
 
-    const group = DB.groups.create({
+    // Block duplicate group name (case-insensitive)
+    const nameTaken = await DB.groups.where(g => g.name.toLowerCase() === name.trim().toLowerCase());
+    if (nameTaken.length > 0) {
+      throw new Error('A group with that name already exists. Please choose another name.');
+    }
+
+    // Profanity check — uses the profanity-cleaner library loaded from CDN.
+    if (typeof profanityCleaner !== 'undefined') {
+      const cleaned = profanityCleaner.clean(name);
+      if (cleaned !== name) {
+        throw new Error('Group name contains inappropriate language. Please choose another name.');
+      }
+    }
+
+    const group = await DB.groups.create({
       name: name.trim(),
       module: (module || '').trim(),
       description: (description || '').trim(),
@@ -83,37 +80,92 @@ const Groups = (function () {
     });
 
     // Auto-add the creator as a member (and leader)
-    DB.memberships.create({ groupId: group.id, userId: uid, role: 'leader' });
+    await DB.memberships.create({ groupId: group.id, userId: uid, role: 'leader' });
 
     return group;
   }
 
-  function joinGroup(groupId) {
+  async function editGroup(groupId, name, module, description) {
     const uid = _currentUserId();
-    if (_isMember(groupId, uid)) return; // already a member, no-op
-    DB.memberships.create({ groupId, userId: uid, role: 'member' });
+    const group = await DB.groups.find(groupId);
+    if (!group) throw new Error('Group not found');
+    if (group.ownerId !== uid) throw new Error('Only the group leader can edit this group.');
+
+    if (!name || !name.trim()) throw new Error('Group name is required');
+    const trimmedName = name.trim();
+
+    // Block duplicate group name (case-insensitive), excluding this group's own record
+    const nameTaken = await DB.groups.where(g =>
+      g.id !== groupId && g.name.toLowerCase() === trimmedName.toLowerCase()
+    );
+    if (nameTaken.length > 0) {
+      throw new Error('A group with that name already exists. Please choose another name.');
+    }
+
+    // Profanity check — uses the profanity-cleaner library loaded from CDN.
+    if (typeof profanityCleaner !== 'undefined') {
+      const cleaned = profanityCleaner.clean(trimmedName);
+      if (cleaned !== trimmedName) {
+        throw new Error('Group name contains inappropriate language. Please choose another name.');
+      }
+    }
+
+    return await DB.groups.update(groupId, {
+      name: trimmedName,
+      module: (module || '').trim(),
+      description: (description || '').trim(),
+    });
   }
 
-  function leaveGroup(groupId) {
+  async function joinGroup(groupId) {
     const uid = _currentUserId();
-    const group = DB.groups.find(groupId);
+    if (await _isMember(groupId, uid)) return; // already a member, no-op
+    await DB.memberships.create({ groupId, userId: uid, role: 'member' });
+  }
+
+  async function leaveGroup(groupId) {
+    const uid = _currentUserId();
+    const group = await DB.groups.find(groupId);
     if (group && group.ownerId === uid) {
       throw new Error('The group leader can\'t leave their own group. Delete the group instead.');
     }
-    DB.memberships.removeWhere(m => m.groupId === groupId && m.userId === uid);
+    await DB.memberships.removeWhere(m => m.groupId === groupId && m.userId === uid);
+  }
+
+  async function deleteGroup(groupId) {
+    const uid = _currentUserId();
+    const group = await DB.groups.find(groupId);
+    if (!group) throw new Error('Group not found');
+    if (group.ownerId !== uid) throw new Error('Only the group leader can delete this group.');
+
+    // Cascade cleanup so we don't leave orphaned records behind.
+    const sessions = await DB.sessions.where(s => s.groupId === groupId);
+    for (const s of sessions) {
+      await DB.attendance.removeWhere(a => a.sessionId === s.id);
+      await DB.rsvps.removeWhere(r => r.sessionId === s.id);
+      await DB.sessions.remove(s.id);
+    }
+    await DB.memberships.removeWhere(m => m.groupId === groupId);
+    await DB.groups.remove(groupId);
   }
 
   // ============ RENDER ============
 
-  function renderPage() {
+  async function renderPage() {
     const container = document.getElementById('main-content');
     const uid = _currentUserId();
-    const myGroupIds = _myGroupIds();
+    const myGroupIds = await _myGroupIds();
 
-    const allGroups = DB.groups.all();
+    const allGroups = await DB.groups.all();
     const groupsToShow = activeTab === 'mine'
       ? allGroups.filter(g => myGroupIds.includes(g.id))
       : allGroups;
+
+    // Pre-compute per-card data since template literal rendering is sync
+    const cards = [];
+    for (const g of groupsToShow) {
+      cards.push(await _renderGroupCard(g, uid));
+    }
 
     container.innerHTML = `
       <div class="page">
@@ -132,20 +184,21 @@ const Groups = (function () {
 
         ${groupsToShow.length === 0
           ? `<div class="empty"><div class="icon">👥</div><p>${activeTab === 'mine' ? "You haven't joined any groups yet." : 'No groups yet — create the first one!'}</p></div>`
-          : `<div class="card-grid">${groupsToShow.map(g => _renderGroupCard(g, uid)).join('')}</div>`
+          : `<div class="card-grid">${cards.join('')}</div>`
         }
       </div>
 
       ${modalOpen ? _renderNewGroupModal() : ''}
+      ${editingGroupId ? await _renderEditGroupModal(editingGroupId) : ''}
     `;
 
     _wireEvents();
   }
 
-  function _renderGroupCard(g, uid) {
-    const owner = DB.users.find(g.ownerId);
-    const memberCount = _memberCount(g.id);
-    const isMember = _isMember(g.id, uid);
+  async function _renderGroupCard(g, uid) {
+    const owner = await DB.users.find(g.ownerId);
+    const memberCount = await _memberCount(g.id);
+    const isMember = await _isMember(g.id, uid);
     const isOwner = g.ownerId === uid;
 
     return `
@@ -160,9 +213,11 @@ const Groups = (function () {
         <p style="font-size:12px;color:var(--muted);margin-top:12px;">
           👤 ${memberCount} member${memberCount !== 1 ? 's' : ''} · led by ${_escape(owner ? owner.name : 'Unknown')}${isOwner ? ' (you)' : ''}
         </p>
-        <div style="margin-top:14px;">
+        <div style="margin-top:14px;display:flex;align-items:center;gap:8px;">
           ${isOwner
-            ? '<span class="badge badge-gray">You lead this group</span>'
+            ? `<span class="badge badge-gray">You lead this group</span>
+               <button class="btn btn-sm btn-secondary" data-edit="${g.id}">Edit</button>
+               <button class="btn btn-sm btn-secondary" style="color:#dc2626;" data-delete="${g.id}" title="Delete group">🗑 Delete</button>`
             : isMember
               ? `<button class="btn btn-sm btn-secondary" data-leave="${g.id}">Leave</button>`
               : `<button class="btn btn-sm btn-primary" data-join="${g.id}">Join</button>`
@@ -201,6 +256,37 @@ const Groups = (function () {
     `;
   }
 
+  async function _renderEditGroupModal(groupId) {
+    const g = await DB.groups.find(groupId);
+    if (!g) return '';
+    return `
+      <div class="modal-backdrop" id="edit-group-modal-backdrop">
+        <div class="modal">
+          <h3>Edit Group</h3>
+          ${editFormError ? `<div class="error-msg">${_escape(editFormError)}</div>` : ''}
+          <form id="edit-group-form">
+            <div class="form-group">
+              <label>Group name</label>
+              <input id="eg-name" value="${_escape(g.name)}" required />
+            </div>
+            <div class="form-group">
+              <label>Module code</label>
+              <input id="eg-module" value="${_escape(g.module || '')}" />
+            </div>
+            <div class="form-group">
+              <label>Description</label>
+              <textarea id="eg-description">${_escape(g.description || '')}</textarea>
+            </div>
+            <div style="display:flex;gap:10px;">
+              <button type="submit" class="btn btn-primary">Save changes</button>
+              <button type="button" class="btn btn-secondary" id="eg-cancel">Cancel</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    `;
+  }
+
   // ============ EVENTS ============
 
   function _wireEvents() {
@@ -218,17 +304,38 @@ const Groups = (function () {
     };
 
     document.querySelectorAll('[data-join]').forEach(btn => {
-      btn.onclick = () => {
-        joinGroup(Number(btn.dataset.join));
+      btn.onclick = async () => {
+        await joinGroup(Number(btn.dataset.join));
         renderPage();
       };
     });
 
-    document.querySelectorAll('[data-leave]').forEach(btn => {
+    document.querySelectorAll('[data-edit]').forEach(btn => {
       btn.onclick = () => {
+        editFormError = '';
+        editingGroupId = Number(btn.dataset.edit);
+        renderPage();
+      };
+    });
+
+    document.querySelectorAll('[data-delete]').forEach(btn => {
+      btn.onclick = async () => {
+        if (window.confirm('Delete this group? This will also remove its sessions and attendance records. This cannot be undone.')) {
+          try {
+            await deleteGroup(Number(btn.dataset.delete));
+          } catch (err) {
+            window.alert(err.message);
+          }
+          renderPage();
+        }
+      };
+    });
+
+    document.querySelectorAll('[data-leave]').forEach(btn => {
+      btn.onclick = async () => {
         if (window.confirm('Leave this group?')) {
           try {
-            leaveGroup(Number(btn.dataset.leave));
+            await leaveGroup(Number(btn.dataset.leave));
           } catch (err) {
             window.alert(err.message);
           }
@@ -249,10 +356,10 @@ const Groups = (function () {
         modalOpen = false;
         renderPage();
       };
-      document.getElementById('group-form').onsubmit = e => {
+      document.getElementById('group-form').onsubmit = async e => {
         e.preventDefault();
         try {
-          createGroup(
+          await createGroup(
             document.getElementById('g-name').value,
             document.getElementById('g-module').value,
             document.getElementById('g-description').value
@@ -266,12 +373,45 @@ const Groups = (function () {
         }
       };
     }
+
+    if (editingGroupId) {
+      const editBackdrop = document.getElementById('edit-group-modal-backdrop');
+      editBackdrop.onclick = e => {
+        if (e.target === editBackdrop) {
+          editingGroupId = null;
+          renderPage();
+        }
+      };
+      document.getElementById('eg-cancel').onclick = () => {
+        editingGroupId = null;
+        renderPage();
+      };
+      document.getElementById('edit-group-form').onsubmit = async e => {
+        e.preventDefault();
+        try {
+          await editGroup(
+            editingGroupId,
+            document.getElementById('eg-name').value,
+            document.getElementById('eg-module').value,
+            document.getElementById('eg-description').value
+          );
+          editingGroupId = null;
+          editFormError = '';
+          renderPage();
+        } catch (err) {
+          editFormError = err.message;
+          renderPage();
+        }
+      };
+    }
   }
 
   // ============ PUBLIC API ============
   return {
     renderPage,
     createGroup,
+    editGroup,
+    deleteGroup,
     joinGroup,
     leaveGroup,
   };
