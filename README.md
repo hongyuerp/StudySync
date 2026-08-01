@@ -111,7 +111,7 @@ git push -u origin feature/your-feature
 docker compose up --build -d
 ```
 
-Open **http://localhost:8080** in a browser.
+Open **http://localhost:8081** in a browser.
 
 Check the container status:
 
@@ -135,7 +135,7 @@ docker compose down
 
 ```bash
 docker build -t studysync:1.0.0 .
-docker run -d --name studysync -p 8080:80 --restart unless-stopped studysync:1.0.0
+docker run -d --name studysync -p 8081:80 --restart unless-stopped studysync:1.0.0
 ```
 
 The application stores its current data in each user's browser `localStorage`. Recreating the container does not erase browser data. The external CDN libraries referenced by `index.html` still require internet access from the user's browser.
