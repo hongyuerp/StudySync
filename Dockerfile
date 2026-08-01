@@ -9,6 +9,17 @@ COPY index.html /usr/share/nginx/html/index.html
 COPY css /usr/share/nginx/html/css
 COPY js /usr/share/nginx/html/js
 
+# Copy config template. Nginx's official entrypoint will process files in
+# /etc/nginx/templates/, substitute ${ENV_VAR} placeholders with actual
+# environment variables, and write the output to the directory specified
+# by NGINX_ENVSUBST_OUTPUT_DIR (below).
+COPY config.js.template /etc/nginx/templates/config.js.template
+
+# Redirect envsubst output to the web root so config.js is served alongside
+# index.html, css/, and js/. Without this, the default output goes to
+# /etc/nginx/conf.d/ which is for nginx configs, not static content.
+ENV NGINX_ENVSUBST_OUTPUT_DIR=/usr/share/nginx/html
+
 EXPOSE 80
 
 # Verify that Nginx is serving the application.

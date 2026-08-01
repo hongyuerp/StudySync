@@ -1,0 +1,7 @@
+// Auto-generated at container startup by nginx template substitution.
+// Do not edit — this file is regenerated on every deploy.
+// Values come from the container's environment variables.
+window.CONFIG = {
+  SUPABASE_URL: "${SUPABASE_URL}",
+  SUPABASE_KEY: "${SUPABASE_KEY}"
+};

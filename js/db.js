@@ -5,13 +5,11 @@
    IMPORTANT: All features go through THIS layer for storage.
    Never call supabase directly in your feature file.
 
-   NOTE ON CREDENTIALS:
-   The publishable key below is designed for browser use — Supabase
-   markets it as safe to embed. However, we've disabled Row-Level
-   Security for Phase 2 simplicity, so anyone with this key can
-   read/write our database. This is acceptable for the assessment
-   but not production. If this repo goes public, either enable RLS
-   or make the repo private.
+   CREDENTIALS:
+   Credentials are injected at container start via env vars,
+   surfaced on window.CONFIG by /config.js (see index.html).
+   For local development (opening index.html directly without
+   the container), fallback to hardcoded values so nothing breaks.
 
    USAGE EXAMPLES:
      const users = await DB.users.all();
@@ -24,8 +22,11 @@
    ⚠️  Every method is now ASYNC — always use `await`.
    ============================================================ */
 
-const SUPABASE_URL = 'https://ypkvglzqbviwwstimggc.supabase.co';
-const SUPABASE_KEY = 'sb_publishable_9g4483AMw1SYaacZbUst0Q_C3uOz66U';
+// Read credentials from window.CONFIG (populated by /config.js at container
+// startup via nginx envsubst). Fallback to hardcoded values for local dev
+// convenience — open index.html in a browser directly and it still works.
+const SUPABASE_URL = (window.CONFIG && window.CONFIG.SUPABASE_URL) || 'https://ypkvglzqbviwwstimggc.supabase.co';
+const SUPABASE_KEY = (window.CONFIG && window.CONFIG.SUPABASE_KEY) || 'sb_publishable_9g4483AMw1SYaacZbUst0Q_C3uOz66U';
 
 const DB = (function () {
   // Initialise the Supabase client
