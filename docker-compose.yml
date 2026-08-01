@@ -6,7 +6,7 @@ services:
     image: studysync:1.0.0
     container_name: studysync
     ports:
-      - "8080:80"
+      - "8081:80"
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1/healthz"]
