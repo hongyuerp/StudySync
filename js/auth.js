@@ -23,6 +23,9 @@ const Auth = (function () {
   let profileEditing = false;
   let profileSaved = false;
   let profileError = '';
+  let passwordEditing = false;
+  let passwordSaved = false;
+  let passwordError = '';
 
   // ============ HELPERS ============
 
@@ -250,6 +253,34 @@ const Auth = (function () {
             </div>
 
             <button class="btn btn-primary" style="margin-top:22px;" id="p-edit">Edit profile</button>
+
+            <div style="margin-top:22px;padding-top:18px;border-top:1px solid var(--border);">
+              <div class="section-title">Password</div>
+              ${passwordSaved ? '<div class="success-msg">✓ Password changed</div>' : ''}
+              ${passwordError ? `<div class="error-msg">${_escape(passwordError)}</div>` : ''}
+              ${passwordEditing ? `
+                <form id="password-form">
+                  <div class="form-group">
+                    <label>Current password</label>
+                    <input id="pw-current" type="password" required />
+                  </div>
+                  <div class="form-group">
+                    <label>New password</label>
+                    <input id="pw-new" type="password" required minlength="4" />
+                  </div>
+                  <div class="form-group">
+                    <label>Confirm new password</label>
+                    <input id="pw-confirm" type="password" required minlength="4" />
+                  </div>
+                  <div style="display:flex;gap:10px;">
+                    <button type="submit" class="btn btn-primary">Update password</button>
+                    <button type="button" class="btn btn-secondary" id="pw-cancel">Cancel</button>
+                  </div>
+                </form>
+              ` : `
+                <button class="btn btn-secondary" id="pw-edit">Change password</button>
+              `}
+            </div>
           `}
         </div>
       </div>
@@ -285,6 +316,45 @@ const Auth = (function () {
       };
     } else {
       document.getElementById('p-edit').onclick = () => { profileEditing = true; renderProfile(); };
+
+      if (passwordEditing) {
+        document.getElementById('pw-cancel').onclick = () => {
+          passwordEditing = false; passwordError = ''; renderProfile();
+        };
+        document.getElementById('password-form').onsubmit = async e => {
+          e.preventDefault();
+          const current = document.getElementById('pw-current').value;
+          const next = document.getElementById('pw-new').value;
+          const confirm = document.getElementById('pw-confirm').value;
+
+          if (_hash(current) !== u.passwordHash) {
+            passwordError = 'Current password is incorrect';
+            renderProfile();
+            return;
+          }
+          if (next !== confirm) {
+            passwordError = 'New passwords do not match';
+            renderProfile();
+            return;
+          }
+          if (next === current) {
+            passwordError = 'New password must be different from the current password';
+            renderProfile();
+            return;
+          }
+
+          await DB.users.update(u.id, { passwordHash: _hash(next) });
+          passwordEditing = false;
+          passwordError = '';
+          passwordSaved = true;
+          renderProfile();
+          setTimeout(() => { passwordSaved = false; if (App.currentPage() === 'profile') renderProfile(); }, 2500);
+        };
+      } else {
+        document.getElementById('pw-edit').onclick = () => {
+          passwordEditing = true; passwordError = ''; renderProfile();
+        };
+      }
     }
   }
 

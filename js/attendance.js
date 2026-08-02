@@ -7,8 +7,9 @@
    Phase 2: All DB operations are async. Every DB.* call needs
    `await`, and every function that calls them is marked `async`.
 
-   Only the session leader (session.createdBy) can mark attendance
-   for anyone in the group. Everyone else sees a read-only view.
+   The session leader (session.createdBy) marks attendance for everyone
+   else in the group, but can't mark their own — another member has to
+   confirm the leader actually attended instead.
 
    DATA MODEL:
      DB.attendance → { id, sessionId, userId, markedBy, createdAt }
@@ -52,9 +53,20 @@ const Attendance = (function () {
 
   // ============ ACTIONS ============
 
+  // A leader manages everyone else's attendance but can't self-mark; a
+  // non-leader may only confirm the session leader's own attendance.
+  async function _canMark(session, currentUserId, targetUserId) {
+    const isLeader = session.createdBy === currentUserId;
+    if (isLeader) return targetUserId !== session.createdBy;
+    if (targetUserId !== session.createdBy) return false;
+    const members = await _getGroupMembers(session.groupId);
+    return members.some(m => m.id === currentUserId);
+  }
+
   async function markPresent(sessionId, targetUserId) {
     const currentUserId = DB.currentUserId.get();
-    if (!(await _isSessionLeader(sessionId, currentUserId))) return; // guard: leader only
+    const session = await DB.sessions.find(sessionId);
+    if (!session || !(await _canMark(session, currentUserId, targetUserId))) return;
     if (await _isMarked(sessionId, targetUserId)) return;
     await DB.attendance.create({ sessionId, userId: targetUserId, markedBy: currentUserId });
     renderPage();
@@ -62,7 +74,8 @@ const Attendance = (function () {
 
   async function unmark(sessionId, targetUserId) {
     const currentUserId = DB.currentUserId.get();
-    if (!(await _isSessionLeader(sessionId, currentUserId))) return; // guard: leader only
+    const session = await DB.sessions.find(sessionId);
+    if (!session || !(await _canMark(session, currentUserId, targetUserId))) return;
     await DB.attendance.removeWhere(a => a.sessionId === sessionId && a.userId === targetUserId);
     renderPage();
   }
@@ -97,9 +110,14 @@ const Attendance = (function () {
     const myMarked = await _isMarked(session.id, currentUserId);
     const chipsHtml = await _attendeeChips(session.id);
 
-    // Pre-compute member "present" states
+    // Leaders see everyone except themselves; other members see only the
+    // leader's row, so they can confirm the leader actually attended.
+    const rosterMembers = isLeader
+      ? members.filter(m => m.id !== session.createdBy)
+      : members.filter(m => m.id === session.createdBy);
+
     const memberRows = [];
-    for (const member of members) {
+    for (const member of rosterMembers) {
       const present = await _isMarked(session.id, member.id);
       memberRows.push(`
         <label style="display:flex;align-items:center;gap:8px;padding:6px 0;font-size:13px;cursor:pointer;">
@@ -109,23 +127,23 @@ const Attendance = (function () {
                  ${present ? 'checked' : ''}
                  style="width:16px;height:16px;cursor:pointer;">
           ${_escape(member.name)}
+          ${member.id === session.createdBy ? '<span class="badge badge-gray">Leader</span>' : ''}
           ${present ? '<span class="badge badge-green">Present</span>' : ''}
         </label>
       `);
     }
 
-    const controls = isLeader
-      ? `
-        <div style="margin-top:10px;padding:10px;background:var(--bg);border-radius:8px;">
-          <div style="font-size:11px;font-weight:600;color:var(--muted);margin-bottom:8px;text-transform:uppercase;letter-spacing:0.5px;">
-            Group members
-          </div>
-          ${memberRows.join('')}
+    const controls = `
+      <div style="margin-top:10px;padding:10px;background:var(--bg);border-radius:8px;">
+        <div style="font-size:11px;font-weight:600;color:var(--muted);margin-bottom:8px;text-transform:uppercase;letter-spacing:0.5px;">
+          ${isLeader ? 'Group members' : 'Verify leader attendance'}
         </div>
-      `
-      : `<p style="font-size:12px;color:var(--muted);font-style:italic;margin-top:8px;">
-           Only the session leader can mark attendance.
-         </p>`;
+        ${isLeader
+          ? `<p style="font-size:11px;color:var(--muted);margin-bottom:8px;">Your own attendance must be confirmed by another member, not by you.</p>`
+          : ''}
+        ${memberRows.join('')}
+      </div>
+    `;
 
     return `
       <div style="padding:14px 0;border-bottom:1px solid var(--border);">
@@ -226,7 +244,7 @@ const Attendance = (function () {
         <div class="card" style="margin-bottom:18px;">
           <div class="section-title">Mark attendance</div>
           <p style="font-size:12px;color:var(--muted);margin-bottom:14px;">
-            Only session leaders can mark attendance. If you lead a session, you'll see checkboxes below.
+            Leaders mark attendance for everyone else in the group. A leader's own attendance is confirmed by another member instead.
           </p>
           ${markableSessions.length === 0
             ? '<div class="empty" style="padding:24px 0;"><div class="icon">✅</div><p>No sessions to mark yet — sessions become markable on their date.</p></div>'

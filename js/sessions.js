@@ -174,10 +174,26 @@ const Sessions = (function () {
   async function setAttendance(sessionId, userId, present) {
     const session = await DB.sessions.find(sessionId);
     if (!session) return;
-    if (!(await _isLeader(session.groupId))) {
-      throw new Error('Only the group leader can mark attendance');
-    }
     const uid = _currentUserId();
+    const isLeader = await _isLeader(session.groupId);
+
+    if (isLeader) {
+      // Leaders manage everyone else's attendance, but can't self-mark —
+      // someone else has to confirm the leader actually attended.
+      if (userId === session.createdBy) {
+        throw new Error("Leaders can't mark their own attendance — ask another member to confirm it.");
+      }
+    } else {
+      // Non-leaders may only confirm the session leader's own attendance.
+      if (userId !== session.createdBy) {
+        throw new Error('Only the group leader can mark attendance for other members.');
+      }
+      const members = await _groupMembers(session.groupId);
+      if (!members.some(m => m.id === uid)) {
+        throw new Error('Only group members can verify attendance.');
+      }
+    }
+
     const existing = (await DB.attendance.where(a => a.sessionId === sessionId && a.userId === userId))[0];
     if (existing) {
       await DB.attendance.update(existing.id, { present, markedBy: uid, markedAt: new Date().toISOString() });
@@ -315,7 +331,9 @@ const Sessions = (function () {
                 </div>
               ` : ''}
             </div>
-          ` : ''}
+          ` : `
+            <button type="button" class="btn btn-sm btn-outline" data-attendance="${s.id}">Verify leader attendance</button>
+          `}
         </div>
         <p class="session-meta">${_escape(g ? g.name : '')} · ${_formatDateLong(s.date)} · ${DB.formatTime(s.time)}</p>
         ${s.location ? `<p class="session-meta">📍 ${_escape(s.location)}</p>` : ''}
@@ -393,31 +411,48 @@ const Sessions = (function () {
     const group = await DB.groups.find(session.groupId);
     const members = await _groupMembers(session.groupId);
     const existing = await _attendanceFor(sessionId);
+    const uid = _currentUserId();
+    const isLeader = uid === session.createdBy;
+
+    // Leaders manage everyone except themselves; a leader's own attendance
+    // can only be confirmed by another member, not by the leader.
+    const rosterMembers = isLeader
+      ? members.filter(m => m.id !== session.createdBy)
+      : members.filter(m => m.id === session.createdBy);
+    const leaderUser = await DB.users.find(session.createdBy);
+    const leaderName = leaderUser ? leaderUser.name : 'the leader';
+
+    const rowsHtml = rosterMembers.map(m => {
+      const existingRecord = existing.find(a => a.userId === m.id);
+      const checked = attendanceDraft.hasOwnProperty(m.id)
+        ? attendanceDraft[m.id]
+        : !!(existingRecord && existingRecord.present);
+      return `
+        <label style="display:flex;align-items:center;gap:10px;padding:8px 4px;border-bottom:1px solid var(--border);cursor:pointer;">
+          <input type="checkbox" data-attend-member="${m.id}" ${checked ? 'checked' : ''} style="width:16px;height:16px;" />
+          <div class="avatar">${(m.name || '?').split(' ').map(n => n[0]).join('').toUpperCase().slice(0, 2)}</div>
+          <span style="font-size:13px;">${_escape(m.name)}${m.id === session.createdBy ? ' <span class="badge badge-gray">Leader</span>' : ''}</span>
+        </label>
+      `;
+    }).join('');
 
     return `
       <div class="modal-backdrop" id="attendance-modal-backdrop">
         <div class="modal">
-          <h3>Mark Attendance</h3>
-          <p style="font-size:13px;color:var(--muted);margin-bottom:16px;">
+          <h3>${isLeader ? 'Mark Attendance' : 'Verify Leader Attendance'}</h3>
+          <p style="font-size:13px;color:var(--muted);margin-bottom:10px;">
             ${_escape(session.title)} · ${_escape(group ? group.name : '')}
           </p>
+          <p style="font-size:12px;color:var(--muted);margin-bottom:16px;">
+            ${isLeader
+              ? "Your own attendance can't be self-marked — another member needs to confirm it."
+              : `Confirm whether ${_escape(leaderName)} actually attended this session.`}
+          </p>
           <div style="display:flex;flex-direction:column;gap:2px;max-height:320px;overflow-y:auto;">
-            ${members.map(m => {
-              const existingRecord = existing.find(a => a.userId === m.id);
-              const checked = attendanceDraft.hasOwnProperty(m.id)
-                ? attendanceDraft[m.id]
-                : !!(existingRecord && existingRecord.present);
-              return `
-                <label style="display:flex;align-items:center;gap:10px;padding:8px 4px;border-bottom:1px solid var(--border);cursor:pointer;">
-                  <input type="checkbox" data-attend-member="${m.id}" ${checked ? 'checked' : ''} style="width:16px;height:16px;" />
-                  <div class="avatar">${(m.name || '?').split(' ').map(n => n[0]).join('').toUpperCase().slice(0, 2)}</div>
-                  <span style="font-size:13px;">${_escape(m.name)}${m.id === session.createdBy ? ' <span class="badge badge-gray">Leader</span>' : ''}</span>
-                </label>
-              `;
-            }).join('')}
+            ${rowsHtml || '<p style="font-size:13px;color:var(--muted);">Nothing to mark here.</p>'}
           </div>
           <div style="display:flex;gap:10px;margin-top:18px;">
-            <button class="btn btn-primary" id="attendance-save">Save attendance</button>
+            <button class="btn btn-primary" id="attendance-save">Save</button>
             <button class="btn btn-secondary" id="attendance-cancel">Cancel</button>
           </div>
         </div>
@@ -566,10 +601,15 @@ const Sessions = (function () {
       document.getElementById('attendance-save').onclick = async () => {
         const sid = attendanceSessionId;
         const session = await DB.sessions.find(sid);
+        const uid = _currentUserId();
+        const isLeader = uid === session.createdBy;
         const members = await _groupMembers(session.groupId);
+        const rosterMembers = isLeader
+          ? members.filter(m => m.id !== session.createdBy)
+          : members.filter(m => m.id === session.createdBy);
         const existingRecords = await _attendanceFor(sid);
         try {
-          for (const m of members) {
+          for (const m of rosterMembers) {
             const existingRecord = existingRecords.find(a => a.userId === m.id);
             const present = attendanceDraft.hasOwnProperty(m.id)
               ? attendanceDraft[m.id]

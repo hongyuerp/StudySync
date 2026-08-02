@@ -14,8 +14,6 @@
 
 const App = (function () {
 
-  let currentPage = 'dashboard';
-
   // ============ ROUTING ============
 
   const PAGES = {
@@ -26,9 +24,16 @@ const App = (function () {
     profile:    { label: 'Profile',    icon: '👤', render: () => Auth.renderProfile() },
   };
 
+  // Remember which page the user was on across refreshes, instead of
+  // always dropping them back on the dashboard.
+  const STORAGE_KEY = 'studysync_currentPage';
+  const savedPage = localStorage.getItem(STORAGE_KEY);
+  let currentPage = PAGES[savedPage] ? savedPage : 'dashboard';
+
   function navigate(page) {
     if (!PAGES[page]) return;
     currentPage = page;
+    localStorage.setItem(STORAGE_KEY, page);
     render();
   }
 
