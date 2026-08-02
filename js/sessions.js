@@ -17,6 +17,8 @@ const Sessions = (function () {
   let attendanceSessionId = null;     // id of session whose attendance modal is open
   let attendanceDraft = {};           // userId -> boolean, local edits before Save
   let openMenuSessionId = null;       // id of session whose ⋮ options menu is open
+  let confirmDeleteId = null;         // id of session pending delete confirmation
+  let pageMessage = null;             // { type: 'error' | 'success', text } — replaces window.alert
 
   // ============ HELPERS ============
 
@@ -218,6 +220,9 @@ const Sessions = (function () {
       ? await _renderAttendanceModal(attendanceSessionId)
       : '';
 
+    // Delete-confirm modal needs the session's title
+    const confirmDeleteSession = confirmDeleteId ? await DB.sessions.find(confirmDeleteId) : null;
+
     container.innerHTML = `
       <div class="page">
         <div class="page-header">
@@ -227,6 +232,13 @@ const Sessions = (function () {
           </div>
           <button class="btn btn-primary" id="new-session-btn" ${canSchedule ? '' : 'disabled'} title="${canSchedule ? '' : 'Only a group leader can schedule sessions'}">+ Schedule Session</button>
         </div>
+
+        ${pageMessage ? `
+          <div class="${pageMessage.type === 'error' ? 'error-msg' : 'success-msg'}" style="margin-bottom:18px;display:flex;justify-content:space-between;align-items:center;gap:12px;">
+            <span>${_escape(pageMessage.text)}</span>
+            <button type="button" id="dismiss-message" style="background:none;color:inherit;font-size:16px;line-height:1;flex-shrink:0;">×</button>
+          </div>
+        ` : ''}
 
         ${!canSchedule ? `
           <div class="card" style="margin-bottom:18px;background:#FEF3C7;border-color:#FCD34D;color:#78350F;">
@@ -251,9 +263,27 @@ const Sessions = (function () {
 
       ${modalOpen ? _renderScheduleModal(leaderGroups, editingSession, editingGroupName) : ''}
       ${attendanceModalHtml}
+      ${confirmDeleteSession ? _renderDeleteConfirmModal(confirmDeleteSession) : ''}
     `;
 
     _wireEvents();
+  }
+
+  function _renderDeleteConfirmModal(session) {
+    return `
+      <div class="modal-backdrop" id="delete-confirm-backdrop">
+        <div class="modal" style="max-width:380px;">
+          <h3>Delete session?</h3>
+          <p style="font-size:13px;color:var(--muted);margin-bottom:20px;">
+            "${_escape(session.title)}" will be permanently deleted, along with its RSVPs and attendance records. This can't be undone.
+          </p>
+          <div style="display:flex;gap:10px;">
+            <button type="button" class="btn btn-danger" id="confirm-delete-yes">Delete</button>
+            <button type="button" class="btn btn-secondary" id="confirm-delete-cancel">Cancel</button>
+          </div>
+        </div>
+      </div>
+    `;
   }
 
   async function _renderSessionCard(s, uid, isUpcoming) {
@@ -405,12 +435,16 @@ const Sessions = (function () {
       newBtn.onclick = () => { formError = ''; editingSession = null; modalOpen = true; renderPage(); };
     }
 
+    const dismissBtn = document.getElementById('dismiss-message');
+    if (dismissBtn) dismissBtn.onclick = () => { pageMessage = null; renderPage(); };
+
     document.querySelectorAll('[data-rsvp]').forEach(btn => {
       btn.onclick = async () => {
         try {
           await toggleRsvp(Number(btn.dataset.rsvp));
+          pageMessage = null;
         } catch (err) {
-          window.alert(err.message);
+          pageMessage = { type: 'error', text: err.message };
         }
         renderPage();
       };
@@ -448,17 +482,11 @@ const Sessions = (function () {
     });
 
     document.querySelectorAll('[data-delete]').forEach(btn => {
-      btn.onclick = async e => {
+      btn.onclick = e => {
         e.stopPropagation();
-        if (window.confirm('Delete this session? This also clears its RSVPs and attendance.')) {
-          try {
-            await deleteSession(Number(btn.dataset.delete));
-          } catch (err) {
-            window.alert(err.message);
-          }
-          openMenuSessionId = null;
-          renderPage();
-        }
+        confirmDeleteId = Number(btn.dataset.delete);
+        openMenuSessionId = null;
+        renderPage();
       };
     });
 
@@ -505,6 +533,24 @@ const Sessions = (function () {
       };
     }
 
+    // ---- Delete confirmation modal ----
+    if (confirmDeleteId) {
+      const backdrop = document.getElementById('delete-confirm-backdrop');
+      backdrop.onclick = e => { if (e.target === backdrop) { confirmDeleteId = null; renderPage(); } };
+      document.getElementById('confirm-delete-cancel').onclick = () => { confirmDeleteId = null; renderPage(); };
+      document.getElementById('confirm-delete-yes').onclick = async () => {
+        const id = confirmDeleteId;
+        try {
+          await deleteSession(id);
+          pageMessage = { type: 'success', text: 'Session deleted.' };
+        } catch (err) {
+          pageMessage = { type: 'error', text: err.message };
+        }
+        confirmDeleteId = null;
+        renderPage();
+      };
+    }
+
     // ---- Attendance modal ----
     if (attendanceSessionId) {
       const backdrop = document.getElementById('attendance-modal-backdrop');
@@ -532,9 +578,11 @@ const Sessions = (function () {
           }
           attendanceSessionId = null;
           attendanceDraft = {};
+          pageMessage = { type: 'success', text: 'Attendance saved.' };
           renderPage();
         } catch (err) {
-          window.alert(err.message);
+          pageMessage = { type: 'error', text: err.message };
+          renderPage();
         }
       };
     }
