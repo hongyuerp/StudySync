@@ -19,7 +19,8 @@
 const Auth = (function () {
 
   // ============ INTERNAL STATE ============
-  let authMode = 'login';   // 'login' or 'register'
+  let authMode = 'login';   // 'login' | 'register' | 'reset'
+  let resetDone = false;
   let profileEditing = false;
   let profileSaved = false;
   let profileError = '';
@@ -77,17 +78,43 @@ const Auth = (function () {
     App.render();  // App is defined in app.js
   }
 
+  // No email/backend available to verify identity, so this resets a
+  // password by email match alone — weaker than a real "email me a link"
+  // flow, but consistent with this app's lightweight auth model.
+  async function resetPassword(email, newPassword) {
+    const users = await DB.users.where(u => u.email === email.trim());
+    const user = users[0];
+    if (!user) throw new Error('No account found with that email');
+    await DB.users.update(user.id, { passwordHash: _hash(newPassword) });
+    return user;
+  }
+
   // ============ RENDER: AUTH SCREEN ============
 
   function renderAuthScreen() {
     const container = document.getElementById('auth-screen');
+    const titles = { login: 'Welcome back', register: 'Create account', reset: 'Reset password' };
+    const subs = {
+      login: 'Sign in to your account',
+      register: 'Join StudySync today',
+      reset: 'Enter your account email and a new password',
+    };
+
     container.innerHTML = `
       <div class="auth-page">
         <div class="auth-box">
           <div class="auth-logo"><h1>Study<span>Sync</span></h1></div>
-          <h2>${authMode === 'login' ? 'Welcome back' : 'Create account'}</h2>
-          <p class="sub">${authMode === 'login' ? 'Sign in to your account' : 'Join StudySync today'}</p>
+          <h2>${titles[authMode]}</h2>
+          <p class="sub">${subs[authMode]}</p>
           <div id="auth-error"></div>
+
+          ${authMode === 'reset' ? `
+            <p style="font-size:12px;color:var(--muted);margin:-8px 0 16px;">
+              ⓘ There's no email step yet — this resets the password immediately once we match the email to an account.
+            </p>
+          ` : ''}
+          ${resetDone ? '<div class="success-msg" style="margin-bottom:16px;">✓ Password reset. Sign in with your new password.</div>' : ''}
+
           <form id="auth-form">
             ${authMode === 'register' ? `
               <div class="form-group">
@@ -99,42 +126,84 @@ const Auth = (function () {
               <label>Email</label>
               <input id="auth-email" type="email" placeholder="you@rp.edu.sg" required />
             </div>
-            <div class="form-group">
-              <label>Password</label>
-              <input id="auth-password" type="password" placeholder="••••••••" required minlength="4" />
-            </div>
+            ${authMode === 'reset' ? `
+              <div class="form-group">
+                <label>New password</label>
+                <input id="auth-new-password" type="password" placeholder="••••••••" required minlength="4" />
+              </div>
+              <div class="form-group">
+                <label>Confirm new password</label>
+                <input id="auth-confirm-password" type="password" placeholder="••••••••" required minlength="4" />
+              </div>
+            ` : `
+              <div class="form-group">
+                <label>Password</label>
+                <input id="auth-password" type="password" placeholder="••••••••" required minlength="4" />
+              </div>
+            `}
+            ${authMode === 'login' ? `
+              <p style="text-align:right;margin:-6px 0 14px;">
+                <button type="button" class="link-btn" id="forgot-password" style="font-size:12px;">Forgot password?</button>
+              </p>
+            ` : ''}
             <button type="submit" class="btn btn-primary" style="width:100%;justify-content:center;padding:11px;">
-              ${authMode === 'login' ? 'Sign in' : 'Create account'}
+              ${authMode === 'login' ? 'Sign in' : authMode === 'register' ? 'Create account' : 'Reset password'}
             </button>
           </form>
+
           <p style="text-align:center;margin-top:18px;font-size:13px;color:var(--muted);">
-            ${authMode === 'login' ? "Don't have an account? " : 'Already have an account? '}
-            <button class="link-btn" id="toggle-auth">${authMode === 'login' ? 'Sign up' : 'Sign in'}</button>
+            ${authMode === 'reset'
+              ? `<button class="link-btn" id="back-to-login">Back to sign in</button>`
+              : `${authMode === 'login' ? "Don't have an account? " : 'Already have an account? '}
+                 <button class="link-btn" id="toggle-auth">${authMode === 'login' ? 'Sign up' : 'Sign in'}</button>`
+            }
           </p>
         </div>
       </div>
     `;
 
     // Wire up events
-    document.getElementById('toggle-auth').onclick = () => {
-      authMode = authMode === 'login' ? 'register' : 'login';
-      renderAuthScreen();
-    };
+    if (authMode === 'reset') {
+      document.getElementById('back-to-login').onclick = () => {
+        authMode = 'login'; resetDone = false; renderAuthScreen();
+      };
+    } else {
+      document.getElementById('toggle-auth').onclick = () => {
+        authMode = authMode === 'login' ? 'register' : 'login';
+        resetDone = false;
+        renderAuthScreen();
+      };
+      const forgotBtn = document.getElementById('forgot-password');
+      if (forgotBtn) {
+        forgotBtn.onclick = () => { authMode = 'reset'; resetDone = false; renderAuthScreen(); };
+      }
+    }
 
     document.getElementById('auth-form').onsubmit = async e => {
       e.preventDefault();
       const err = document.getElementById('auth-error');
       err.innerHTML = '';
+      resetDone = false;
       try {
         const email = document.getElementById('auth-email').value.trim();
-        const password = document.getElementById('auth-password').value;
         if (authMode === 'login') {
+          const password = document.getElementById('auth-password').value;
           await loginUser(email, password);
-        } else {
+          App.render();  // switch to app screen
+        } else if (authMode === 'register') {
+          const password = document.getElementById('auth-password').value;
           const name = document.getElementById('auth-name').value.trim();
           await registerUser(name, email, password);
+          App.render();  // switch to app screen
+        } else {
+          const newPassword = document.getElementById('auth-new-password').value;
+          const confirmPassword = document.getElementById('auth-confirm-password').value;
+          if (newPassword !== confirmPassword) throw new Error('Passwords do not match');
+          await resetPassword(email, newPassword);
+          authMode = 'login';
+          resetDone = true;
+          renderAuthScreen();
         }
-        App.render();  // switch to app screen
       } catch (e) {
         err.innerHTML = `<div class="error-msg">${_escape(e.message)}</div>`;
       }
