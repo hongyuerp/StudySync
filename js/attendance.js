@@ -9,7 +9,8 @@
 
    The session leader (session.createdBy) marks attendance for everyone
    else in the group, but can't mark their own — another member has to
-   confirm the leader actually attended instead.
+   confirm the leader actually attended instead. Once a session's date
+   has passed, its attendance locks and can't be changed by anyone.
 
    DATA MODEL:
      DB.attendance → { id, sessionId, userId, markedBy, createdAt }
@@ -55,7 +56,9 @@ const Attendance = (function () {
 
   // A leader manages everyone else's attendance but can't self-mark; a
   // non-leader may only confirm the session leader's own attendance.
+  // Once the session's date has passed, attendance is locked for everyone.
   async function _canMark(session, currentUserId, targetUserId) {
+    if (session.date < _todayStr()) return false;
     const isLeader = session.createdBy === currentUserId;
     if (isLeader) return targetUserId !== session.createdBy;
     if (targetUserId !== session.createdBy) return false;
@@ -115,17 +118,19 @@ const Attendance = (function () {
     const rosterMembers = isLeader
       ? members.filter(m => m.id !== session.createdBy)
       : members.filter(m => m.id === session.createdBy);
+    const isLocked = session.date < _todayStr();
 
     const memberRows = [];
     for (const member of rosterMembers) {
       const present = await _isMarked(session.id, member.id);
       memberRows.push(`
-        <label style="display:flex;align-items:center;gap:8px;padding:6px 0;font-size:13px;cursor:pointer;">
+        <label style="display:flex;align-items:center;gap:8px;padding:6px 0;font-size:13px;cursor:${isLocked ? 'default' : 'pointer'};">
           <input type="checkbox"
                  data-session-id="${session.id}"
                  data-user-id="${member.id}"
                  ${present ? 'checked' : ''}
-                 style="width:16px;height:16px;cursor:pointer;">
+                 ${isLocked ? 'disabled' : ''}
+                 style="width:16px;height:16px;cursor:${isLocked ? 'default' : 'pointer'};">
           ${_escape(member.name)}
           ${member.id === session.createdBy ? '<span class="badge badge-gray">Leader</span>' : ''}
           ${present ? '<span class="badge badge-green">Present</span>' : ''}
@@ -138,9 +143,11 @@ const Attendance = (function () {
         <div style="font-size:11px;font-weight:600;color:var(--muted);margin-bottom:8px;text-transform:uppercase;letter-spacing:0.5px;">
           ${isLeader ? 'Group members' : 'Verify leader attendance'}
         </div>
-        ${isLeader
-          ? `<p style="font-size:11px;color:var(--muted);margin-bottom:8px;">Your own attendance must be confirmed by another member, not by you.</p>`
-          : ''}
+        ${isLocked
+          ? `<p style="font-size:11px;color:var(--muted);margin-bottom:8px;">🔒 This session has ended — attendance is locked.</p>`
+          : isLeader
+            ? `<p style="font-size:11px;color:var(--muted);margin-bottom:8px;">Your own attendance must be confirmed by another member, not by you.</p>`
+            : ''}
         ${memberRows.join('')}
       </div>
     `;
