@@ -14,8 +14,6 @@ const Sessions = (function () {
   let modalOpen = false;              // schedule/edit-session modal
   let editingSession = null;          // session being edited, or null when creating
   let formError = '';
-  let attendanceSessionId = null;     // id of session whose attendance modal is open
-  let attendanceDraft = {};           // userId -> boolean, local edits before Save
   let openMenuSessionId = null;       // id of session whose ⋮ options menu is open
   let confirmDeleteId = null;         // id of session pending delete confirmation
   let pageMessage = null;             // { type: 'error' | 'success', text } — replaces window.alert
@@ -171,36 +169,8 @@ const Sessions = (function () {
     }
   }
 
-  async function setAttendance(sessionId, userId, present) {
-    const session = await DB.sessions.find(sessionId);
-    if (!session) return;
-    const uid = _currentUserId();
-    const isLeader = await _isLeader(session.groupId);
-
-    if (isLeader) {
-      // Leaders manage everyone else's attendance, but can't self-mark —
-      // someone else has to confirm the leader actually attended.
-      if (userId === session.createdBy) {
-        throw new Error("Leaders can't mark their own attendance — ask another member to confirm it.");
-      }
-    } else {
-      // Non-leaders may only confirm the session leader's own attendance.
-      if (userId !== session.createdBy) {
-        throw new Error('Only the group leader can mark attendance for other members.');
-      }
-      const members = await _groupMembers(session.groupId);
-      if (!members.some(m => m.id === uid)) {
-        throw new Error('Only group members can verify attendance.');
-      }
-    }
-
-    const existing = (await DB.attendance.where(a => a.sessionId === sessionId && a.userId === userId))[0];
-    if (existing) {
-      await DB.attendance.update(existing.id, { present, markedBy: uid, markedAt: new Date().toISOString() });
-    } else {
-      await DB.attendance.create({ sessionId, userId, present, markedBy: uid, markedAt: new Date().toISOString() });
-    }
-  }
+  // Attendance is marked exclusively from the dedicated Attendance page
+  // (attendance.js) now, not duplicated here.
 
   // ============ RENDER ============
 
@@ -229,11 +199,6 @@ const Sessions = (function () {
     // Edit modal needs the session's group name for display
     const editingGroupName = editingSession
       ? (await DB.groups.find(editingSession.groupId) || {}).name || ''
-      : '';
-
-    // Attendance modal needs async data
-    const attendanceModalHtml = attendanceSessionId
-      ? await _renderAttendanceModal(attendanceSessionId)
       : '';
 
     // Delete-confirm modal needs the session's title
@@ -278,7 +243,6 @@ const Sessions = (function () {
       </div>
 
       ${modalOpen ? _renderScheduleModal(leaderGroups, editingSession, editingGroupName) : ''}
-      ${attendanceModalHtml}
       ${confirmDeleteSession ? _renderDeleteConfirmModal(confirmDeleteSession) : ''}
     `;
 
@@ -309,8 +273,8 @@ const Sessions = (function () {
     const going = !!rsvp;
     const goingCount = await _goingCount(s.id);
     const attendance = await _attendanceFor(s.id);
-    const presentCount = attendance.filter(a => a.present).length;
-    const iAttended = attendance.some(a => a.userId === uid && a.present);
+    const presentCount = attendance.length;
+    const iAttended = attendance.some(a => a.userId === uid);
     const withinCancelWindow = going && isUpcoming && _minutesUntil(s) < 60;
 
     return `
@@ -326,14 +290,11 @@ const Sessions = (function () {
               ${openMenuSessionId === s.id ? `
                 <div class="dropdown-menu">
                   ${isUpcoming ? `<button type="button" data-edit="${s.id}">Edit session</button>` : ''}
-                  <button type="button" data-attendance="${s.id}">Mark attendance</button>
                   <button type="button" class="danger" data-delete="${s.id}">Delete session</button>
                 </div>
               ` : ''}
             </div>
-          ` : `
-            <button type="button" class="btn btn-sm btn-outline" data-attendance="${s.id}">Verify leader attendance</button>
-          `}
+          ` : ''}
         </div>
         <p class="session-meta">${_escape(g ? g.name : '')} · ${_formatDateLong(s.date)} · ${DB.formatTime(s.time)}</p>
         ${s.location ? `<p class="session-meta">📍 ${_escape(s.location)}</p>` : ''}
@@ -405,61 +366,6 @@ const Sessions = (function () {
     `;
   }
 
-  async function _renderAttendanceModal(sessionId) {
-    const session = await DB.sessions.find(sessionId);
-    if (!session) return '';
-    const group = await DB.groups.find(session.groupId);
-    const members = await _groupMembers(session.groupId);
-    const existing = await _attendanceFor(sessionId);
-    const uid = _currentUserId();
-    const isLeader = uid === session.createdBy;
-
-    // Leaders manage everyone except themselves; a leader's own attendance
-    // can only be confirmed by another member, not by the leader.
-    const rosterMembers = isLeader
-      ? members.filter(m => m.id !== session.createdBy)
-      : members.filter(m => m.id === session.createdBy);
-    const leaderUser = await DB.users.find(session.createdBy);
-    const leaderName = leaderUser ? leaderUser.name : 'the leader';
-
-    const rowsHtml = rosterMembers.map(m => {
-      const existingRecord = existing.find(a => a.userId === m.id);
-      const checked = attendanceDraft.hasOwnProperty(m.id)
-        ? attendanceDraft[m.id]
-        : !!(existingRecord && existingRecord.present);
-      return `
-        <label style="display:flex;align-items:center;gap:10px;padding:8px 4px;border-bottom:1px solid var(--border);cursor:pointer;">
-          <input type="checkbox" data-attend-member="${m.id}" ${checked ? 'checked' : ''} style="width:16px;height:16px;" />
-          <div class="avatar">${(m.name || '?').split(' ').map(n => n[0]).join('').toUpperCase().slice(0, 2)}</div>
-          <span style="font-size:13px;">${_escape(m.name)}${m.id === session.createdBy ? ' <span class="badge badge-gray">Leader</span>' : ''}</span>
-        </label>
-      `;
-    }).join('');
-
-    return `
-      <div class="modal-backdrop" id="attendance-modal-backdrop">
-        <div class="modal">
-          <h3>${isLeader ? 'Mark Attendance' : 'Verify Leader Attendance'}</h3>
-          <p style="font-size:13px;color:var(--muted);margin-bottom:10px;">
-            ${_escape(session.title)} · ${_escape(group ? group.name : '')}
-          </p>
-          <p style="font-size:12px;color:var(--muted);margin-bottom:16px;">
-            ${isLeader
-              ? "Your own attendance can't be self-marked — another member needs to confirm it."
-              : `Confirm whether ${_escape(leaderName)} actually attended this session.`}
-          </p>
-          <div style="display:flex;flex-direction:column;gap:2px;max-height:320px;overflow-y:auto;">
-            ${rowsHtml || '<p style="font-size:13px;color:var(--muted);">Nothing to mark here.</p>'}
-          </div>
-          <div style="display:flex;gap:10px;margin-top:18px;">
-            <button class="btn btn-primary" id="attendance-save">Save</button>
-            <button class="btn btn-secondary" id="attendance-cancel">Cancel</button>
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
   // ============ EVENTS ============
 
   function _wireEvents() {
@@ -525,16 +431,6 @@ const Sessions = (function () {
       };
     });
 
-    document.querySelectorAll('[data-attendance]').forEach(btn => {
-      btn.onclick = e => {
-        e.stopPropagation();
-        attendanceSessionId = Number(btn.dataset.attendance);
-        attendanceDraft = {};
-        openMenuSessionId = null;
-        renderPage();
-      };
-    });
-
     // ---- Schedule / edit modal ----
     if (modalOpen) {
       const backdrop = document.getElementById('session-modal-backdrop');
@@ -586,46 +482,6 @@ const Sessions = (function () {
       };
     }
 
-    // ---- Attendance modal ----
-    if (attendanceSessionId) {
-      const backdrop = document.getElementById('attendance-modal-backdrop');
-      backdrop.onclick = e => { if (e.target === backdrop) { attendanceSessionId = null; attendanceDraft = {}; renderPage(); } };
-      document.getElementById('attendance-cancel').onclick = () => {
-        attendanceSessionId = null; attendanceDraft = {}; renderPage();
-      };
-
-      document.querySelectorAll('[data-attend-member]').forEach(cb => {
-        cb.onchange = () => { attendanceDraft[Number(cb.dataset.attendMember)] = cb.checked; };
-      });
-
-      document.getElementById('attendance-save').onclick = async () => {
-        const sid = attendanceSessionId;
-        const session = await DB.sessions.find(sid);
-        const uid = _currentUserId();
-        const isLeader = uid === session.createdBy;
-        const members = await _groupMembers(session.groupId);
-        const rosterMembers = isLeader
-          ? members.filter(m => m.id !== session.createdBy)
-          : members.filter(m => m.id === session.createdBy);
-        const existingRecords = await _attendanceFor(sid);
-        try {
-          for (const m of rosterMembers) {
-            const existingRecord = existingRecords.find(a => a.userId === m.id);
-            const present = attendanceDraft.hasOwnProperty(m.id)
-              ? attendanceDraft[m.id]
-              : !!(existingRecord && existingRecord.present);
-            await setAttendance(sid, m.id, present);
-          }
-          attendanceSessionId = null;
-          attendanceDraft = {};
-          pageMessage = { type: 'success', text: 'Attendance saved.' };
-          renderPage();
-        } catch (err) {
-          pageMessage = { type: 'error', text: err.message };
-          renderPage();
-        }
-      };
-    }
   }
 
   // ============ PUBLIC API ============
