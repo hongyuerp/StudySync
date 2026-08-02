@@ -11,10 +11,14 @@
 const Sessions = (function () {
 
   // ============ INTERNAL STATE ============
-  let modalOpen = false;              // schedule-session modal
+  let modalOpen = false;              // schedule/edit-session modal
+  let editingSession = null;          // session being edited, or null when creating
   let formError = '';
   let attendanceSessionId = null;     // id of session whose attendance modal is open
   let attendanceDraft = {};           // userId -> boolean, local edits before Save
+  let openMenuSessionId = null;       // id of session whose ⋮ options menu is open
+  let confirmDeleteId = null;         // id of session pending delete confirmation
+  let pageMessage = null;             // { type: 'error' | 'success', text } — replaces window.alert
 
   // ============ HELPERS ============
 
@@ -24,16 +28,25 @@ const Sessions = (function () {
     }[c]));
   }
 
-  function _initials(name) {
-    return (name || '?').split(' ').map(n => n[0]).join('').toUpperCase().slice(0, 2);
-  }
-
   function _currentUserId() {
     return DB.currentUserId.get();
   }
 
   function _todayStr() {
     return new Date().toISOString().slice(0, 10);
+  }
+
+  // Fixed "11 Aug 2026" style formatting, independent of browser locale.
+  function _formatDateLong(dateStr) {
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const [y, m, d] = dateStr.split('-').map(Number);
+    return `${d} ${months[m - 1]} ${y}`;
+  }
+
+  // Minutes from now until the session's start. Negative once it has started.
+  function _minutesUntil(session) {
+    const start = new Date(session.date + 'T' + session.time);
+    return (start.getTime() - Date.now()) / 60000;
   }
 
   async function _isLeader(groupId) {
@@ -102,6 +115,25 @@ const Sessions = (function () {
     return session;
   }
 
+  async function updateSession(id, { title, description, location, date, time }) {
+    const session = await DB.sessions.find(id);
+    if (!session) throw new Error('Session not found');
+    if (!(await _isLeader(session.groupId))) {
+      throw new Error('Only the group leader can edit this session');
+    }
+    if (!title || !title.trim()) throw new Error('Session title is required');
+    if (!date || !time) throw new Error('Date and time are required');
+    if (date < _todayStr()) throw new Error('Sessions cannot be scheduled in the past');
+
+    await DB.sessions.update(id, {
+      title: title.trim(),
+      description: (description || '').trim(),
+      location: (location || '').trim(),
+      date,
+      time,
+    });
+  }
+
   async function deleteSession(id) {
     const session = await DB.sessions.find(id);
     if (!session) return;
@@ -115,10 +147,26 @@ const Sessions = (function () {
 
   async function toggleRsvp(sessionId) {
     const uid = _currentUserId();
+    const session = await DB.sessions.find(sessionId);
+    if (!session) return;
     const existing = await _myRsvp(sessionId);
+
     if (existing) {
+      // Cancelling — not allowed within 1 hour of the session starting.
+      if (_minutesUntil(session) < 60) {
+        throw new Error("You can't cancel an RSVP within 1 hour of the session starting.");
+      }
       await DB.rsvps.removeWhere(r => r.id === existing.id);
     } else {
+      // Joining — block if it clashes with another session the user is already going to.
+      const myGoing = await DB.rsvps.where(r => r.userId === uid && r.status === 'going');
+      for (const r of myGoing) {
+        if (r.sessionId === sessionId) continue;
+        const other = await DB.sessions.find(r.sessionId);
+        if (other && other.date === session.date && other.time === session.time) {
+          throw new Error("You already have another session at the same time. So, you can't join this session or you need to cancel for other session");
+        }
+      }
       await DB.rsvps.create({ sessionId, userId: uid, status: 'going' });
     }
   }
@@ -156,16 +204,24 @@ const Sessions = (function () {
       .filter(s => s.date < today)
       .sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
 
-    // Pre-render each session item
-    const upcomingHtml = [];
-    for (const s of upcoming) upcomingHtml.push(await _renderSessionItem(s, uid, true));
-    const pastHtml = [];
-    for (const s of past) pastHtml.push(await _renderSessionItem(s, uid, false));
+    // Pre-render each session card
+    const upcomingCards = [];
+    for (const s of upcoming) upcomingCards.push(await _renderSessionCard(s, uid, true));
+    const pastCards = [];
+    for (const s of past) pastCards.push(await _renderSessionCard(s, uid, false));
+
+    // Edit modal needs the session's group name for display
+    const editingGroupName = editingSession
+      ? (await DB.groups.find(editingSession.groupId) || {}).name || ''
+      : '';
 
     // Attendance modal needs async data
     const attendanceModalHtml = attendanceSessionId
       ? await _renderAttendanceModal(attendanceSessionId)
       : '';
+
+    // Delete-confirm modal needs the session's title
+    const confirmDeleteSession = confirmDeleteId ? await DB.sessions.find(confirmDeleteId) : null;
 
     container.innerHTML = `
       <div class="page">
@@ -177,35 +233,60 @@ const Sessions = (function () {
           <button class="btn btn-primary" id="new-session-btn" ${canSchedule ? '' : 'disabled'} title="${canSchedule ? '' : 'Only a group leader can schedule sessions'}">+ Schedule Session</button>
         </div>
 
+        ${pageMessage ? `
+          <div class="${pageMessage.type === 'error' ? 'error-msg' : 'success-msg'}" style="margin-bottom:18px;display:flex;justify-content:space-between;align-items:center;gap:12px;">
+            <span>${_escape(pageMessage.text)}</span>
+            <button type="button" id="dismiss-message" style="background:none;color:inherit;font-size:16px;line-height:1;flex-shrink:0;">×</button>
+          </div>
+        ` : ''}
+
         ${!canSchedule ? `
           <div class="card" style="margin-bottom:18px;background:#FEF3C7;border-color:#FCD34D;color:#78350F;">
             ⓘ Only a group's leader can schedule its sessions. Lead your own group, or ask your group leader to schedule one.
           </div>
         ` : ''}
 
-        <div class="card" style="margin-bottom:20px;">
+        <div style="margin-bottom:24px;">
           <div class="section-title">Upcoming sessions</div>
           ${upcoming.length === 0
             ? '<div class="empty"><div class="icon">📅</div><p>No upcoming sessions</p></div>'
-            : upcomingHtml.join('')}
+            : `<div class="card-grid">${upcomingCards.join('')}</div>`}
         </div>
 
         ${past.length > 0 ? `
-          <div class="card">
+          <div>
             <div class="section-title">Past sessions</div>
-            ${pastHtml.join('')}
+            <div class="card-grid">${pastCards.join('')}</div>
           </div>
         ` : ''}
       </div>
 
-      ${modalOpen ? _renderScheduleModal(leaderGroups) : ''}
+      ${modalOpen ? _renderScheduleModal(leaderGroups, editingSession, editingGroupName) : ''}
       ${attendanceModalHtml}
+      ${confirmDeleteSession ? _renderDeleteConfirmModal(confirmDeleteSession) : ''}
     `;
 
     _wireEvents();
   }
 
-  async function _renderSessionItem(s, uid, isUpcoming) {
+  function _renderDeleteConfirmModal(session) {
+    return `
+      <div class="modal-backdrop" id="delete-confirm-backdrop">
+        <div class="modal" style="max-width:380px;">
+          <h3>Delete session?</h3>
+          <p style="font-size:13px;color:var(--muted);margin-bottom:20px;">
+            "${_escape(session.title)}" will be permanently deleted, along with its RSVPs and attendance records. This can't be undone.
+          </p>
+          <div style="display:flex;gap:10px;">
+            <button type="button" class="btn btn-danger" id="confirm-delete-yes">Delete</button>
+            <button type="button" class="btn btn-secondary" id="confirm-delete-cancel">Cancel</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  async function _renderSessionCard(s, uid, isUpcoming) {
     const g = await DB.groups.find(s.groupId);
     const leader = await _isLeader(s.groupId);
     const rsvp = await _myRsvp(s.id);
@@ -214,76 +295,90 @@ const Sessions = (function () {
     const attendance = await _attendanceFor(s.id);
     const presentCount = attendance.filter(a => a.present).length;
     const iAttended = attendance.some(a => a.userId === uid && a.present);
-    const d = new Date(s.date + 'T00:00');
+    const withinCancelWindow = going && isUpcoming && _minutesUntil(s) < 60;
 
     return `
-      <div class="session-item">
-        <div class="session-date-box">
-          <div class="day">${d.getDate()}</div>
-          <div class="mon">${d.toLocaleString('en', { month: 'short' })}</div>
-        </div>
-        <div class="session-info">
-          <h4>${_escape(s.title)}
+      <div class="card session-card">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+          <h4 style="font-size:16px;">${_escape(s.title)}
             ${going && isUpcoming ? '<span class="badge badge-green">Going</span>' : ''}
             ${!isUpcoming && iAttended ? '<span class="badge badge-green">Attended</span>' : ''}
           </h4>
-          <p><strong>${_escape(g ? g.name : '')}</strong> · ${DB.formatTime(s.time)}</p>
-          ${s.location ? `<p>📍 ${_escape(s.location)}</p>` : ''}
-          ${s.description ? `<p style="font-style:italic;margin-top:2px;">${_escape(s.description)}</p>` : ''}
-          <p style="font-size:11px;color:var(--muted);margin-top:4px;">
-            ${goingCount} going${!isUpcoming ? ` · ${presentCount} attended` : ''}
-          </p>
+          ${leader ? `
+            <div class="menu-wrapper">
+              <button type="button" class="btn-icon" data-menu-toggle="${s.id}" title="Session options">⋮</button>
+              ${openMenuSessionId === s.id ? `
+                <div class="dropdown-menu">
+                  ${isUpcoming ? `<button type="button" data-edit="${s.id}">Edit session</button>` : ''}
+                  <button type="button" data-attendance="${s.id}">Mark attendance</button>
+                  <button type="button" class="danger" data-delete="${s.id}">Delete session</button>
+                </div>
+              ` : ''}
+            </div>
+          ` : ''}
         </div>
-        <div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end;">
-          ${isUpcoming ? `
-            <button class="btn btn-sm ${going ? 'btn-secondary' : 'btn-primary'}" data-rsvp="${s.id}">
+        <p class="session-meta">${_escape(g ? g.name : '')} · ${_formatDateLong(s.date)} · ${DB.formatTime(s.time)}</p>
+        ${s.location ? `<p class="session-meta">📍 ${_escape(s.location)}</p>` : ''}
+        ${s.description ? `<p style="font-size:13px;color:var(--muted);font-style:italic;margin-top:4px;">${_escape(s.description)}</p>` : ''}
+        <p style="font-size:11px;color:var(--muted);margin-top:10px;">
+          ${goingCount} going${!isUpcoming ? ` · ${presentCount} attended` : ''}
+        </p>
+        ${isUpcoming ? `
+          <div class="session-actions">
+            <button class="btn btn-sm ${going ? 'btn-secondary' : 'btn-primary'}" data-rsvp="${s.id}" ${withinCancelWindow ? 'disabled' : ''} title="${withinCancelWindow ? "Can't cancel within 1 hour of the session starting" : ''}">
               ${going ? 'Cancel RSVP' : 'Going'}
             </button>
-          ` : ''}
-          ${leader ? `<button class="btn btn-sm btn-outline" data-attendance="${s.id}">Mark attendance</button>` : ''}
-          ${leader ? `<button class="btn btn-sm btn-secondary" data-delete="${s.id}" title="Delete">🗑</button>` : ''}
-        </div>
+          </div>
+        ` : ''}
       </div>
     `;
   }
 
-  function _renderScheduleModal(leaderGroups) {
+  function _renderScheduleModal(leaderGroups, editingSession, editingGroupName) {
+    const isEdit = !!editingSession;
     return `
       <div class="modal-backdrop" id="session-modal-backdrop">
         <div class="modal">
-          <h3>Schedule a Session</h3>
+          <h3>${isEdit ? 'Edit Session' : 'Schedule a Session'}</h3>
           ${formError ? `<div class="error-msg">${_escape(formError)}</div>` : ''}
           <form id="session-form">
-            <div class="form-group">
-              <label>Group (you lead)</label>
-              <select id="s-group" required>
-                ${leaderGroups.map(g => `<option value="${g.id}">${_escape(g.name)}</option>`).join('')}
-              </select>
-            </div>
+            ${isEdit ? `
+              <div class="form-group">
+                <label>Group</label>
+                <input value="${_escape(editingGroupName)}" disabled />
+              </div>
+            ` : `
+              <div class="form-group">
+                <label>Group (you lead)</label>
+                <select id="s-group" required>
+                  ${leaderGroups.map(g => `<option value="${g.id}">${_escape(g.name)}</option>`).join('')}
+                </select>
+              </div>
+            `}
             <div class="form-group">
               <label>Session title</label>
-              <input id="s-title" placeholder="e.g. Midterm revision" required />
+              <input id="s-title" placeholder="e.g. Midterm revision" value="${isEdit ? _escape(editingSession.title) : ''}" required />
             </div>
             <div class="form-row">
               <div class="form-group">
                 <label>Date</label>
-                <input id="s-date" type="date" value="${_todayStr()}" min="${_todayStr()}" required />
+                <input id="s-date" type="date" value="${isEdit ? editingSession.date : _todayStr()}" min="${_todayStr()}" required />
               </div>
               <div class="form-group">
                 <label>Time</label>
-                <input id="s-time" type="time" value="14:00" required />
+                <input id="s-time" type="time" value="${isEdit ? editingSession.time : '14:00'}" required />
               </div>
             </div>
             <div class="form-group">
               <label>Location</label>
-              <input id="s-location" placeholder="Library Level 3 / Zoom link" />
+              <input id="s-location" placeholder="Library Level 3 / Zoom link" value="${isEdit ? _escape(editingSession.location) : ''}" />
             </div>
             <div class="form-group">
               <label>Description</label>
-              <textarea id="s-description" placeholder="What will you cover?"></textarea>
+              <textarea id="s-description" placeholder="What will you cover?">${isEdit ? _escape(editingSession.description) : ''}</textarea>
             </div>
             <div style="display:flex;gap:10px;">
-              <button type="submit" class="btn btn-primary">Create session</button>
+              <button type="submit" class="btn btn-primary">${isEdit ? 'Save changes' : 'Create session'}</button>
               <button type="button" class="btn btn-secondary" id="s-cancel">Cancel</button>
             </div>
           </form>
@@ -315,7 +410,7 @@ const Sessions = (function () {
               return `
                 <label style="display:flex;align-items:center;gap:10px;padding:8px 4px;border-bottom:1px solid var(--border);cursor:pointer;">
                   <input type="checkbox" data-attend-member="${m.id}" ${checked ? 'checked' : ''} style="width:16px;height:16px;" />
-                  <div class="avatar">${_initials(m.name)}</div>
+                  <div class="avatar">${(m.name || '?').split(' ').map(n => n[0]).join('').toUpperCase().slice(0, 2)}</div>
                   <span style="font-size:13px;">${_escape(m.name)}${m.id === session.createdBy ? ' <span class="badge badge-gray">Leader</span>' : ''}</span>
                 </label>
               `;
@@ -333,60 +428,126 @@ const Sessions = (function () {
   // ============ EVENTS ============
 
   function _wireEvents() {
+    const container = document.getElementById('main-content');
+
     const newBtn = document.getElementById('new-session-btn');
     if (newBtn && !newBtn.disabled) {
-      newBtn.onclick = () => { formError = ''; modalOpen = true; renderPage(); };
+      newBtn.onclick = () => { formError = ''; editingSession = null; modalOpen = true; renderPage(); };
     }
 
+    const dismissBtn = document.getElementById('dismiss-message');
+    if (dismissBtn) dismissBtn.onclick = () => { pageMessage = null; renderPage(); };
+
     document.querySelectorAll('[data-rsvp]').forEach(btn => {
-      btn.onclick = async () => { await toggleRsvp(Number(btn.dataset.rsvp)); renderPage(); };
-    });
-
-    document.querySelectorAll('[data-delete]').forEach(btn => {
       btn.onclick = async () => {
-        if (window.confirm('Delete this session? This also clears its RSVPs and attendance.')) {
-          try {
-            await deleteSession(Number(btn.dataset.delete));
-          } catch (err) {
-            window.alert(err.message);
-          }
-          renderPage();
+        try {
+          await toggleRsvp(Number(btn.dataset.rsvp));
+          pageMessage = null;
+        } catch (err) {
+          pageMessage = { type: 'error', text: err.message };
         }
-      };
-    });
-
-    document.querySelectorAll('[data-attendance]').forEach(btn => {
-      btn.onclick = () => {
-        attendanceSessionId = Number(btn.dataset.attendance);
-        attendanceDraft = {};
         renderPage();
       };
     });
 
-    // ---- Schedule modal ----
+    // ---- ⋮ options menu (leader only) ----
+    document.querySelectorAll('[data-menu-toggle]').forEach(btn => {
+      btn.onclick = e => {
+        e.stopPropagation();
+        const id = Number(btn.dataset.menuToggle);
+        openMenuSessionId = openMenuSessionId === id ? null : id;
+        renderPage();
+      };
+    });
+
+    // Close the menu on any other click within the page.
+    container.onclick = e => {
+      if (openMenuSessionId !== null && !e.target.closest('.menu-wrapper')) {
+        openMenuSessionId = null;
+        renderPage();
+      }
+    };
+
+    document.querySelectorAll('[data-edit]').forEach(btn => {
+      btn.onclick = async e => {
+        e.stopPropagation();
+        const session = await DB.sessions.find(Number(btn.dataset.edit));
+        if (!session) return;
+        editingSession = session;
+        formError = '';
+        openMenuSessionId = null;
+        modalOpen = true;
+        renderPage();
+      };
+    });
+
+    document.querySelectorAll('[data-delete]').forEach(btn => {
+      btn.onclick = e => {
+        e.stopPropagation();
+        confirmDeleteId = Number(btn.dataset.delete);
+        openMenuSessionId = null;
+        renderPage();
+      };
+    });
+
+    document.querySelectorAll('[data-attendance]').forEach(btn => {
+      btn.onclick = e => {
+        e.stopPropagation();
+        attendanceSessionId = Number(btn.dataset.attendance);
+        attendanceDraft = {};
+        openMenuSessionId = null;
+        renderPage();
+      };
+    });
+
+    // ---- Schedule / edit modal ----
     if (modalOpen) {
       const backdrop = document.getElementById('session-modal-backdrop');
-      backdrop.onclick = e => { if (e.target === backdrop) { modalOpen = false; renderPage(); } };
-      document.getElementById('s-cancel').onclick = () => { modalOpen = false; renderPage(); };
+      backdrop.onclick = e => { if (e.target === backdrop) { modalOpen = false; editingSession = null; renderPage(); } };
+      document.getElementById('s-cancel').onclick = () => { modalOpen = false; editingSession = null; renderPage(); };
 
       document.getElementById('session-form').onsubmit = async e => {
         e.preventDefault();
+        const title = document.getElementById('s-title').value;
+        const description = document.getElementById('s-description').value;
+        const location = document.getElementById('s-location').value;
+        const date = document.getElementById('s-date').value;
+        const time = document.getElementById('s-time').value;
         try {
-          await createSession(
-            Number(document.getElementById('s-group').value),
-            document.getElementById('s-title').value,
-            document.getElementById('s-description').value,
-            document.getElementById('s-location').value,
-            document.getElementById('s-date').value,
-            document.getElementById('s-time').value
-          );
+          if (editingSession) {
+            await updateSession(editingSession.id, { title, description, location, date, time });
+          } else {
+            await createSession(
+              Number(document.getElementById('s-group').value),
+              title, description, location, date, time
+            );
+          }
           modalOpen = false;
+          editingSession = null;
           formError = '';
           renderPage();
         } catch (err) {
           formError = err.message;
           renderPage();
         }
+      };
+    }
+
+    // ---- Delete confirmation modal ----
+    if (confirmDeleteId) {
+      const backdrop = document.getElementById('delete-confirm-backdrop');
+      backdrop.onclick = e => { if (e.target === backdrop) { confirmDeleteId = null; renderPage(); } };
+      document.getElementById('confirm-delete-cancel').onclick = () => { confirmDeleteId = null; renderPage(); };
+      document.getElementById('confirm-delete-yes').onclick = async () => {
+        const id = confirmDeleteId;
+        try {
+          await deleteSession(id);
+          pageMessage = { type: 'success', text: 'Session deleted.' };
+        } catch (err) {
+          pageMessage = { type: 'error', text: err.message };
+        }
+        confirmDeleteId = null;
+        renderPage();
       };
     }
 
@@ -417,9 +578,11 @@ const Sessions = (function () {
           }
           attendanceSessionId = null;
           attendanceDraft = {};
+          pageMessage = { type: 'success', text: 'Attendance saved.' };
           renderPage();
         } catch (err) {
-          window.alert(err.message);
+          pageMessage = { type: 'error', text: err.message };
+          renderPage();
         }
       };
     }
