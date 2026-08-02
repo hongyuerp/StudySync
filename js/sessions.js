@@ -194,11 +194,15 @@ const Sessions = (function () {
       }
     }
 
+    // The attendance table has no `present`/`marked_at` columns — matching
+    // attendance.js's convention, presence is just "does a row exist."
     const existing = (await DB.attendance.where(a => a.sessionId === sessionId && a.userId === userId))[0];
-    if (existing) {
-      await DB.attendance.update(existing.id, { present, markedBy: uid, markedAt: new Date().toISOString() });
-    } else {
-      await DB.attendance.create({ sessionId, userId, present, markedBy: uid, markedAt: new Date().toISOString() });
+    if (present) {
+      if (!existing) {
+        await DB.attendance.create({ sessionId, userId, markedBy: uid });
+      }
+    } else if (existing) {
+      await DB.attendance.removeWhere(a => a.id === existing.id);
     }
   }
 
@@ -309,8 +313,8 @@ const Sessions = (function () {
     const going = !!rsvp;
     const goingCount = await _goingCount(s.id);
     const attendance = await _attendanceFor(s.id);
-    const presentCount = attendance.filter(a => a.present).length;
-    const iAttended = attendance.some(a => a.userId === uid && a.present);
+    const presentCount = attendance.length;
+    const iAttended = attendance.some(a => a.userId === uid);
     const withinCancelWindow = going && isUpcoming && _minutesUntil(s) < 60;
 
     return `
@@ -423,10 +427,9 @@ const Sessions = (function () {
     const leaderName = leaderUser ? leaderUser.name : 'the leader';
 
     const rowsHtml = rosterMembers.map(m => {
-      const existingRecord = existing.find(a => a.userId === m.id);
       const checked = attendanceDraft.hasOwnProperty(m.id)
         ? attendanceDraft[m.id]
-        : !!(existingRecord && existingRecord.present);
+        : existing.some(a => a.userId === m.id);
       return `
         <label style="display:flex;align-items:center;gap:10px;padding:8px 4px;border-bottom:1px solid var(--border);cursor:pointer;">
           <input type="checkbox" data-attend-member="${m.id}" ${checked ? 'checked' : ''} style="width:16px;height:16px;" />
@@ -610,10 +613,9 @@ const Sessions = (function () {
         const existingRecords = await _attendanceFor(sid);
         try {
           for (const m of rosterMembers) {
-            const existingRecord = existingRecords.find(a => a.userId === m.id);
             const present = attendanceDraft.hasOwnProperty(m.id)
               ? attendanceDraft[m.id]
-              : !!(existingRecord && existingRecord.present);
+              : existingRecords.some(a => a.userId === m.id);
             await setAttendance(sid, m.id, present);
           }
           attendanceSessionId = null;
