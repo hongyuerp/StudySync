@@ -2,6 +2,12 @@
 # Pin the base image version for reproducible builds.
 FROM nginx:1.27-alpine
 
+# Pull in the latest Alpine security patches for the base image's OS
+# packages (openssl, libxml2, etc). The nginx:1.27-alpine tag itself only
+# rebuilds on nginx releases, so this closes the gap for CVEs disclosed
+# since that build — required for the Trivy scan stage to pass cleanly.
+RUN apk update && apk upgrade --no-cache
+
 # Replace the default Nginx configuration and website.
 RUN rm -rf /usr/share/nginx/html/*
 COPY nginx.conf /etc/nginx/conf.d/default.conf

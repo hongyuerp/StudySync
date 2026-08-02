@@ -73,10 +73,30 @@ jobs:
         if: always()
         run: docker rm -f studysync
 
+  security-scan:
+    name: Security Scan (Trivy)
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build image for scanning
+        run: docker build -t studysync:${{ github.sha }} .
+
+      - name: Scan image for critical/high vulnerabilities
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: studysync:${{ github.sha }}
+          format: table
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
+
   deploy-cloudrun:
     name: Deploy to Cloud Run
     runs-on: ubuntu-latest
-    needs: docker-build
+    needs: [docker-build, security-scan]
     if: github.ref == 'refs/heads/main'
     steps:
       - name: Checkout code
